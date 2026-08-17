@@ -15,6 +15,7 @@ const Config = struct {
     fixed_chain: ?[]const u8 = null,
     moving_chain: ?[]const u8 = null,
     match_mode: z.correspondence.MatchMode = .identity,
+    pairs_path: ?[]const u8 = null,
 };
 
 fn usage(writer: *std.Io.Writer) !void {
@@ -27,6 +28,7 @@ fn usage(writer: *std.Io.Writer) !void {
         \\  --select ca|backbone|heavy|all  Fit atom selection (default: ca)
         \\  --missing strict|skip          Unmatched-key policy (default: strict)
         \\  --match identity|order         Correspondence mode (default: identity)
+        \\  --pairs FILE                   Explicit 8-column atom pair list
         \\  --weight uniform|occupancy|mass Weighting (default: uniform)
         \\  --allow-reflection             Permit an improper transform (det=-1)
         \\  --ref-model N                  Reference PDB model number (default: 1)
@@ -54,19 +56,26 @@ fn parseArgs(args: []const []const u8) !?Config {
     var paths: [2]?[]const u8 = .{ null, null };
     var n: usize = 0;
     var dummy = Config{ .fixed_path = "", .moving_path = "" };
+    var correspondence_option_seen = false;
     var i: usize = 1;
     while (i < args.len) : (i += 1) {
         const a = args[i];
-        if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) return null else if (std.mem.eql(u8, a, "--allow-reflection")) dummy.reflection = true else if (std.mem.eql(u8, a, "--json")) dummy.json = true else if (std.mem.eql(u8, a, "-o") or std.mem.eql(u8, a, "--output")) dummy.output_path = try value(args, &i) else if (std.mem.eql(u8, a, "--select")) {
+        if (std.mem.eql(u8, a, "-h") or std.mem.eql(u8, a, "--help")) return null else if (std.mem.eql(u8, a, "--allow-reflection")) dummy.reflection = true else if (std.mem.eql(u8, a, "--json")) dummy.json = true else if (std.mem.eql(u8, a, "-o") or std.mem.eql(u8, a, "--output")) dummy.output_path = try value(args, &i) else if (std.mem.eql(u8, a, "--pairs")) {
+            if (dummy.pairs_path != null) return error.DuplicatePairsOption;
+            dummy.pairs_path = try value(args, &i);
+        } else if (std.mem.eql(u8, a, "--select")) {
+            correspondence_option_seen = true;
             const v = try value(args, &i);
             dummy.selection = std.meta.stringToEnum(z.correspondence.Selection, v) orelse return error.InvalidSelection;
         } else if (std.mem.eql(u8, a, "--missing")) {
+            correspondence_option_seen = true;
             const v = try value(args, &i);
             dummy.missing = std.meta.stringToEnum(z.correspondence.Missing, v) orelse return error.InvalidMissingPolicy;
         } else if (std.mem.eql(u8, a, "--weight")) {
             const v = try value(args, &i);
             dummy.weight = std.meta.stringToEnum(z.correspondence.Weight, v) orelse return error.InvalidWeight;
         } else if (std.mem.eql(u8, a, "--match")) {
+            correspondence_option_seen = true;
             const v = try value(args, &i);
             dummy.match_mode = std.meta.stringToEnum(z.correspondence.MatchMode, v) orelse return error.InvalidMatchMode;
         } else if (std.mem.eql(u8, a, "--ref-model")) dummy.fixed_model = std.fmt.parseInt(u32, try value(args, &i), 10) catch return error.InvalidModel else if (std.mem.eql(u8, a, "--mobile-model")) dummy.moving_model = std.fmt.parseInt(u32, try value(args, &i), 10) catch return error.InvalidModel else if (std.mem.eql(u8, a, "--ref-chain")) dummy.fixed_chain = try value(args, &i) else if (std.mem.eql(u8, a, "--mobile-chain")) dummy.moving_chain = try value(args, &i) else if (std.mem.startsWith(u8, a, "-")) return error.UnknownOption else {
@@ -76,6 +85,8 @@ fn parseArgs(args: []const []const u8) !?Config {
         }
     }
     if (n != 2) return error.MissingArguments;
+    if (dummy.fixed_chain != null or dummy.moving_chain != null) correspondence_option_seen = true;
+    if (dummy.pairs_path != null and correspondence_option_seen) return error.PairsOptionConflict;
     dummy.fixed_path = paths[0].?;
     dummy.moving_path = paths[1].?;
     return dummy;
@@ -131,15 +142,23 @@ pub fn main(init: std.process.Init) !void {
     };
     defer allocator.free(moving_atoms);
     // Build the intersection first so strict failures can report actionable counts.
-    var corr = switch (config.match_mode) {
+    var explicit_pairs: ?z.pairfile.File = null;
+    defer if (explicit_pairs) |*pairs| pairs.deinit();
+    if (config.pairs_path) |path| {
+        explicit_pairs = z.pairfile.parseFile(allocator, io, path) catch |err| {
+            std.debug.print("zsuperpose: pairs: {s}\n", .{@errorName(err)});
+            std.process.exit(1);
+        };
+    }
+    var corr = (if (explicit_pairs) |pairs| z.correspondence.matchExplicit(allocator, fixed_atoms, moving_atoms, pairs.pairs, config.weight) else switch (config.match_mode) {
         .identity => z.correspondence.match(allocator, fixed_atoms, moving_atoms, config.selection, .skip, config.weight),
         .order => z.correspondence.matchOrder(allocator, fixed_atoms, moving_atoms, config.selection, config.weight),
-    } catch |err| {
+    }) catch |err| {
         std.debug.print("zsuperpose: correspondence: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     defer corr.deinit();
-    if (config.match_mode == .identity and config.missing == .strict and (corr.unmatched_fixed != 0 or corr.unmatched_moving != 0)) {
+    if (config.pairs_path == null and config.match_mode == .identity and config.missing == .strict and (corr.unmatched_fixed != 0 or corr.unmatched_moving != 0)) {
         std.debug.print("zsuperpose: correspondence: UnmatchedAtoms (reference {d}, mobile {d}); use --missing skip to fit the intersection\n", .{ corr.unmatched_fixed, corr.unmatched_moving });
         std.process.exit(1);
     }
@@ -158,12 +177,17 @@ pub fn main(init: std.process.Init) !void {
         std.debug.print("zsuperpose: fit: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
+    const rotation_unique = transform.rotationUnique(config.reflection);
+    if (!rotation_unique) {
+        std.debug.print("zsuperpose: warning: rank-{d} cross-covariance; the optimal transform is not unique under the selected reflection policy\n", .{transform.covariance_rank});
+    }
     var outbuf: [16384]u8 = undefined;
     var out = std.Io.File.stdout().writer(io, &outbuf);
+    const match_name = if (config.pairs_path != null) "pairs" else @tagName(config.match_mode);
     if (config.json) {
-        try out.interface.print("{{\"rmsd_angstrom\":{d:.9},\"matched_atoms\":{d},\"selected_reference\":{d},\"selected_mobile\":{d},\"unmatched_reference\":{d},\"unmatched_mobile\":{d},\"selection\":\"{s}\",\"match\":\"{s}\",\"missing_policy\":\"{s}\",\"weight\":\"{s}\",\"reference_model\":{d},\"mobile_model\":{d},\"reflection_allowed\":{s},\"reflected\":{s},\"determinant\":{d:.0},\"rotation\":[[{d:.12},{d:.12},{d:.12}],[{d:.12},{d:.12},{d:.12}],[{d:.12},{d:.12},{d:.12}]],\"translation_angstrom\":[{d:.12},{d:.12},{d:.12}]}}\n", .{ transform.rmsd, corr.pairs.len, corr.selected_fixed, corr.selected_moving, corr.unmatched_fixed, corr.unmatched_moving, @tagName(config.selection), @tagName(config.match_mode), @tagName(config.missing), @tagName(config.weight), config.fixed_model, config.moving_model, if (config.reflection) "true" else "false", if (transform.determinant < 0) "true" else "false", transform.determinant, transform.rotation[0][0], transform.rotation[0][1], transform.rotation[0][2], transform.rotation[1][0], transform.rotation[1][1], transform.rotation[1][2], transform.rotation[2][0], transform.rotation[2][1], transform.rotation[2][2], transform.translation[0], transform.translation[1], transform.translation[2] });
+        try out.interface.print("{{\"rmsd_angstrom\":{d:.9},\"matched_atoms\":{d},\"selected_reference\":{d},\"selected_mobile\":{d},\"unmatched_reference\":{d},\"unmatched_mobile\":{d},\"selection\":\"{s}\",\"match\":\"{s}\",\"missing_policy\":\"{s}\",\"weight\":\"{s}\",\"reference_model\":{d},\"mobile_model\":{d},\"reflection_allowed\":{s},\"reflected\":{s},\"determinant\":{d:.0},\"reference_geometry_rank\":{d},\"mobile_geometry_rank\":{d},\"cross_covariance_rank\":{d},\"rotation_unique\":{s},\"rotation\":[[{d:.12},{d:.12},{d:.12}],[{d:.12},{d:.12},{d:.12}],[{d:.12},{d:.12},{d:.12}]],\"translation_angstrom\":[{d:.12},{d:.12},{d:.12}]}}\n", .{ transform.rmsd, corr.pairs.len, corr.selected_fixed, corr.selected_moving, corr.unmatched_fixed, corr.unmatched_moving, if (config.pairs_path != null) "explicit" else @tagName(config.selection), match_name, if (config.pairs_path != null) "exact" else @tagName(config.missing), @tagName(config.weight), config.fixed_model, config.moving_model, if (config.reflection) "true" else "false", if (transform.determinant < 0) "true" else "false", transform.determinant, transform.fixed_rank, transform.moving_rank, transform.covariance_rank, if (rotation_unique) "true" else "false", transform.rotation[0][0], transform.rotation[0][1], transform.rotation[0][2], transform.rotation[1][0], transform.rotation[1][1], transform.rotation[1][2], transform.rotation[2][0], transform.rotation[2][1], transform.rotation[2][2], transform.translation[0], transform.translation[1], transform.translation[2] });
     } else {
-        try out.interface.print("RMSD {d:.6} A\nMatched atoms: {d} (reference selected {d}, mobile selected {d})\nUnmatched: reference {d}, mobile {d}\nDeterminant: {d:.0}\nRotation:\n  {d:.9} {d:.9} {d:.9}\n  {d:.9} {d:.9} {d:.9}\n  {d:.9} {d:.9} {d:.9}\nTranslation (A): {d:.9} {d:.9} {d:.9}\n", .{ transform.rmsd, corr.pairs.len, corr.selected_fixed, corr.selected_moving, corr.unmatched_fixed, corr.unmatched_moving, transform.determinant, transform.rotation[0][0], transform.rotation[0][1], transform.rotation[0][2], transform.rotation[1][0], transform.rotation[1][1], transform.rotation[1][2], transform.rotation[2][0], transform.rotation[2][1], transform.rotation[2][2], transform.translation[0], transform.translation[1], transform.translation[2] });
+        try out.interface.print("RMSD {d:.6} A\nMatched atoms: {d} (reference selected {d}, mobile selected {d})\nUnmatched: reference {d}, mobile {d}\nDeterminant: {d:.0}\nGeometry rank: reference {d}, mobile {d}, cross-covariance {d}\nRotation unique: {s}\nRotation:\n  {d:.9} {d:.9} {d:.9}\n  {d:.9} {d:.9} {d:.9}\n  {d:.9} {d:.9} {d:.9}\nTranslation (A): {d:.9} {d:.9} {d:.9}\n", .{ transform.rmsd, corr.pairs.len, corr.selected_fixed, corr.selected_moving, corr.unmatched_fixed, corr.unmatched_moving, transform.determinant, transform.fixed_rank, transform.moving_rank, transform.covariance_rank, if (rotation_unique) "yes" else "no", transform.rotation[0][0], transform.rotation[0][1], transform.rotation[0][2], transform.rotation[1][0], transform.rotation[1][1], transform.rotation[1][2], transform.rotation[2][0], transform.rotation[2][1], transform.rotation[2][2], transform.translation[0], transform.translation[1], transform.translation[2] });
     }
     try out.interface.flush();
     if (config.output_path) |path| {
@@ -194,4 +218,10 @@ test "CLI defaults and explicit correspondence options" {
     try std.testing.expectEqual(z.correspondence.MatchMode.order, b.match_mode);
     try std.testing.expectEqualStrings("A", b.fixed_chain.?);
     try std.testing.expectEqualStrings("B", b.moving_chain.?);
+
+    const pair_args = [_][]const u8{ "zsuperpose", "--pairs", "atoms.tsv", "r.pdb", "m.pdb" };
+    const c = (try parseArgs(&pair_args)).?;
+    try std.testing.expectEqualStrings("atoms.tsv", c.pairs_path.?);
+    const conflicting = [_][]const u8{ "zsuperpose", "--pairs", "atoms.tsv", "--select", "ca", "r.pdb", "m.pdb" };
+    try std.testing.expectError(error.PairsOptionConflict, parseArgs(&conflicting));
 }

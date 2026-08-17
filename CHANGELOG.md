@@ -1,0 +1,31 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+
+- Numerical geometry-rank diagnostics for the reference, mobile, and
+  cross-covariance matrices, including an explicit non-unique-rotation warning.
+- Explicit one-to-one atom correspondence files via `--pairs FILE`.
+
+## [0.1.0] - 2026-08-17
+
+### Added
+
+- Standalone Zig CLI and library for weighted structural superposition and RMSD.
+- PDB and mmCIF input, including gzip-compressed files.
+- Identity- and file-order-based explicit atom correspondence.
+- CA, backbone, heavy-atom, and all-atom selections.
+- Strict and intersection-based missing-atom policies.
+- Uniform, occupancy, and atomic-mass weighting.
+- Explicit chain mapping and model selection.
+- Optional reflection and transformed PDB/mmCIF coordinate output.
+- Human-readable and JSON result formats.
+
+[Unreleased]: https://github.com/N283T/zsuperpose/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/N283T/zsuperpose/tree/v0.1.0

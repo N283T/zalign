@@ -7,6 +7,8 @@ pub const Missing = enum { strict, skip };
 pub const Weight = enum { uniform, occupancy, mass };
 pub const MatchMode = enum { identity, order };
 pub const Pair = struct { fixed: usize, moving: usize, weight: f64 };
+pub const AtomIdentity = struct { chain: []const u8, res_seq: i32, ins_code: u8, name: []const u8 };
+pub const ExplicitPair = struct { fixed: AtomIdentity, moving: AtomIdentity };
 pub const Result = struct {
     pairs: []Pair,
     selected_fixed: usize,
@@ -44,6 +46,9 @@ const KeyContext = struct {
 const KeyMap = std.HashMap(Key, usize, KeyContext, 80);
 fn atomKey(a: pdb.Atom) Key {
     return .{ .chain = a.chain, .res_seq = a.res_seq, .ins_code = a.ins_code, .name = a.name };
+}
+fn identityKey(id: AtomIdentity) Key {
+    return .{ .chain = id.chain, .res_seq = id.res_seq, .ins_code = id.ins_code, .name = id.name };
 }
 fn betterAlt(candidate: pdb.Atom, existing: pdb.Atom) bool {
     if (candidate.occupancy != existing.occupancy) return candidate.occupancy > existing.occupancy;
@@ -139,6 +144,44 @@ pub fn matchOrder(allocator: std.mem.Allocator, fixed: []const pdb.Atom, moving:
     return .{ .pairs = pairs, .selected_fixed = fi.len, .selected_moving = mi.len, .unmatched_fixed = 0, .unmatched_moving = 0, .allocator = allocator };
 }
 
+/// Matches an explicit, one-to-one list of author-identifier atom pairs.
+/// Alternate locations use the same deterministic occupancy rule as other
+/// correspondence modes. Every requested identity must exist exactly once
+/// after alternate-location collapse.
+pub fn matchExplicit(allocator: std.mem.Allocator, fixed: []const pdb.Atom, moving: []const pdb.Atom, requested: []const ExplicitPair, weight: Weight) !Result {
+    if (requested.len < 3) return error.TooFewMatchedAtoms;
+    var fixed_by_key = KeyMap.initContext(allocator, .{});
+    defer fixed_by_key.deinit();
+    var moving_by_key = KeyMap.initContext(allocator, .{});
+    defer moving_by_key.deinit();
+    for (fixed, 0..) |atom, i| {
+        const gop = try fixed_by_key.getOrPut(atomKey(atom));
+        if (!gop.found_existing or betterAlt(atom, fixed[gop.value_ptr.*])) gop.value_ptr.* = i;
+    }
+    for (moving, 0..) |atom, i| {
+        const gop = try moving_by_key.getOrPut(atomKey(atom));
+        if (!gop.found_existing or betterAlt(atom, moving[gop.value_ptr.*])) gop.value_ptr.* = i;
+    }
+    var used_fixed = KeyMap.initContext(allocator, .{});
+    defer used_fixed.deinit();
+    var used_moving = KeyMap.initContext(allocator, .{});
+    defer used_moving.deinit();
+    const pairs = try allocator.alloc(Pair, requested.len);
+    errdefer allocator.free(pairs);
+    for (requested, 0..) |pair, i| {
+        const fk = identityKey(pair.fixed);
+        const mk = identityKey(pair.moving);
+        if (used_fixed.contains(fk)) return error.DuplicateExplicitReferenceAtom;
+        if (used_moving.contains(mk)) return error.DuplicateExplicitMobileAtom;
+        try used_fixed.put(fk, i);
+        try used_moving.put(mk, i);
+        const fi = fixed_by_key.get(fk) orelse return error.ExplicitReferenceAtomNotFound;
+        const mi = moving_by_key.get(mk) orelse return error.ExplicitMobileAtomNotFound;
+        pairs[i] = .{ .fixed = fi, .moving = mi, .weight = try pairWeight(fixed[fi], moving[mi], weight) };
+    }
+    return .{ .pairs = pairs, .selected_fixed = requested.len, .selected_moving = requested.len, .unmatched_fixed = 0, .unmatched_moving = 0, .allocator = allocator };
+}
+
 fn testAtom(name: []const u8, seq: i32, alt: u8, occupancy: f64, x: f64) pdb.Atom {
     return .{ .line = "", .hetero = false, .name = name, .res_name = "GLY", .chain = "A", .res_seq = seq, .ins_code = ' ', .alt_loc = alt, .element = "C", .occupancy = occupancy, .bfactor = 0, .coord = .{ x, 0, 0 } };
 }
@@ -171,4 +214,22 @@ test "order mode ignores identifier differences" {
     var result = try matchOrder(allocator, &fixed, &moving, .ca, .uniform);
     defer result.deinit();
     try std.testing.expectEqual(@as(usize, 3), result.pairs.len);
+}
+
+test "explicit pairs support different identifiers and reject reuse" {
+    const allocator = std.testing.allocator;
+    const fixed = [_]pdb.Atom{ testAtom("CA", 1, ' ', 1, 1), testAtom("CA", 2, ' ', 1, 2), testAtom("CA", 3, ' ', 1, 3) };
+    const moving = [_]pdb.Atom{ testAtom("N", 11, ' ', 1, 1), testAtom("N", 12, ' ', 1, 2), testAtom("N", 13, ' ', 1, 3) };
+    const requested = [_]ExplicitPair{
+        .{ .fixed = .{ .chain = "A", .res_seq = 1, .ins_code = ' ', .name = "CA" }, .moving = .{ .chain = "A", .res_seq = 11, .ins_code = ' ', .name = "N" } },
+        .{ .fixed = .{ .chain = "A", .res_seq = 2, .ins_code = ' ', .name = "CA" }, .moving = .{ .chain = "A", .res_seq = 12, .ins_code = ' ', .name = "N" } },
+        .{ .fixed = .{ .chain = "A", .res_seq = 3, .ins_code = ' ', .name = "CA" }, .moving = .{ .chain = "A", .res_seq = 13, .ins_code = ' ', .name = "N" } },
+    };
+    var result = try matchExplicit(allocator, &fixed, &moving, &requested, .uniform);
+    defer result.deinit();
+    try std.testing.expectEqual(@as(usize, 3), result.pairs.len);
+
+    var duplicate = requested;
+    duplicate[2].fixed = duplicate[1].fixed;
+    try std.testing.expectError(error.DuplicateExplicitReferenceAtom, matchExplicit(allocator, &fixed, &moving, &duplicate, .uniform));
 }

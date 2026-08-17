@@ -46,6 +46,9 @@ zsuperpose --ref-chain A --mobile-chain B reference.cif mobile.cif
 
 # Explicit file-order pairing when identifiers intentionally differ
 zsuperpose --match order reference.pdb renumbered-mobile.pdb
+
+# Pair arbitrary author-identified atoms using an explicit pair list
+zsuperpose --pairs atom-pairs.tsv reference.cif mobile.cif
 ```
 
 Diagnostics go to stderr; results go to stdout. Argument errors exit with
@@ -71,6 +74,16 @@ The reported convention is therefore **mobile to reference**:
 uses Horn's symmetric quaternion eigensystem (a Kabsch-equivalent proper
 least-squares solution), with a deterministic Jacobi eigensolver. RMSD is
 recomputed directly after applying the transform.
+
+The result also reports numerical ranks (0–3) for the centered reference and
+mobile coordinate configurations and their cross-covariance. Rank 0 means all
+positive-weight coordinates are coincident, rank 1 is collinear, rank 2 is
+coplanar, and rank 3 spans 3D. Eigenvalues greater than `1e-12` of the largest
+eigenvalue are counted (using the Gram matrix for cross-covariance). A proper
+rotation is unique at cross-covariance rank 2 or 3. If reflection is allowed,
+rank 3 is required because planar data cannot determine the normal's sign. The
+CLI warns when the transform is non-unique under the selected policy, but still
+returns a valid, deterministically chosen optimum.
 
 By default `det(R) = +1`: mirror images cannot fit exactly. With
 `--allow-reflection`, the program evaluates the best proper and best improper
@@ -103,6 +116,25 @@ The opt-in `--match order` mode pairs the independently selected,
 altloc-collapsed atom lists in file order and requires equal counts. It is
 useful for deliberately renumbered structures, but performs no chemical check;
 `identity` remains the safer default.
+
+`--pairs FILE` reads an explicit one-to-one pair list and bypasses `--select`,
+`--missing`, `--match`, and chain filtering. Those options are rejected when
+combined with `--pairs`, rather than silently ignored. Each non-comment line
+has eight whitespace-separated fields:
+
+```text
+ref_chain ref_resseq ref_icode ref_atom mobile_chain mobile_resseq mobile_icode mobile_atom
+A         10         .         CA       B            42            A            N
+```
+
+`.` or `?` represents a blank chain or insertion code. Blank lines, full-line
+comments, and trailing `#` comments are allowed. Residue numbers are signed
+author residue numbers; chain IDs may contain multiple characters but no
+whitespace. Every requested identity must exist, each atom may occur in only
+one pair, and at least three pairs are required. Alternate locations are
+collapsed by the same occupancy rule as other modes. `--weight` still applies
+to explicit pairs. In JSON output, this mode reports `"selection":"explicit"`,
+`"match":"pairs"`, and `"missing_policy":"exact"`.
 
 Selections are intentionally small and auditable:
 
@@ -170,19 +202,18 @@ Implemented now:
 - author-identity correspondence with strict or intersection behavior
 - explicit reference/mobile chain selection and mapping
 - explicit identity or equal-length file-order correspondence
+- custom one-to-one author-identifier pair files
 - CA/backbone/heavy/all selection
 - uniform/occupancy/mass weights
 - proper and opt-in improper fitting
+- numerical geometry-rank and rotation-uniqueness diagnostics
 - text/JSON transform reporting and transformed PDB/mmCIF output
 
 Deliberately deferred:
 
 - metadata-preserving mmCIF transformed output
-- custom correspondence files and automatic chain assignment
 - sequence alignment, automatic chain assignment, symmetry/assembly expansion
 - trajectories, batches, iterative outlier rejection, and custom weights
-- rank diagnostics for collinear/coplanar selections (the returned optimum is
-  valid, but the transform can be non-unique)
 
 These are explicit boundaries, not implied behaviors. The core API already
 accepts coordinate and weight arrays directly, so future parsers and explicit

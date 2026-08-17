@@ -9,6 +9,9 @@ pub const Transform = struct {
     translation: Vec3,
     rmsd: f64,
     determinant: f64,
+    fixed_rank: u2,
+    moving_rank: u2,
+    covariance_rank: u2,
 
     pub fn apply(self: Transform, p: Vec3) Vec3 {
         var out: Vec3 = self.translation;
@@ -16,6 +19,14 @@ pub const Transform = struct {
             for (0..3) |j| out[i] += self.rotation[i][j] * p[j];
         }
         return out;
+    }
+
+    /// Whether the optimum is unique under the selected determinant policy.
+    /// A proper 3D rotation needs rank 2; an unrestricted orthogonal transform
+    /// needs rank 3 because planar data cannot determine the normal's sign.
+    pub fn rotationUnique(self: Transform, allow_reflection: bool) bool {
+        const required_rank: u2 = if (allow_reflection) 3 else 2;
+        return self.covariance_rank >= required_rank;
     }
 };
 
@@ -68,14 +79,23 @@ fn properFit(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, r
     }
 
     var s: Mat3 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
+    var fixed_cov: Mat3 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
+    var moving_cov: Mat3 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
     for (fixed, moving, 0..) |a, b0, i| {
         const w = if (weights) |ws| ws[i] / weight_scale else 1.0;
         var b = b0;
         if (reflect_x) b[0] = -b[0];
         for (0..3) |rr| {
-            for (0..3) |c| s[rr][c] += w * (b[rr] - cm[rr]) * (a[c] - cf[c]);
+            for (0..3) |c| {
+                s[rr][c] += w * (b[rr] - cm[rr]) * (a[c] - cf[c]);
+                fixed_cov[rr][c] += w * (a[rr] - cf[rr]) * (a[c] - cf[c]);
+                moving_cov[rr][c] += w * (b[rr] - cm[rr]) * (b[c] - cm[c]);
+            }
         }
     }
+    const fixed_rank = symmetricRank3(fixed_cov);
+    const moving_rank = symmetricRank3(moving_cov);
+    const covariance_rank = matrixRank3(s);
     // Horn's 4x4 symmetric quaternion matrix for maximizing trace(R S).
     const tr = s[0][0] + s[1][1] + s[2][2];
     var n: [4][4]f64 = .{
@@ -105,7 +125,68 @@ fn properFit(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, r
         }
         ss += w * d2;
     }
-    return .{ .rotation = r, .translation = t, .rmsd = @sqrt(@max(0, ss / sw)), .determinant = if (reflect_x) -1 else 1 };
+    return .{
+        .rotation = r,
+        .translation = t,
+        .rmsd = @sqrt(@max(0, ss / sw)),
+        .determinant = if (reflect_x) -1 else 1,
+        .fixed_rank = fixed_rank,
+        .moving_rank = moving_rank,
+        .covariance_rank = covariance_rank,
+    };
+}
+
+// Numerical rank uses a relative 1e-12 cutoff on the eigenvalue spectrum.
+// For configuration covariance this is a relative principal-variance cutoff;
+// for the cross-covariance Gram matrix it is a squared-singular-value cutoff.
+fn symmetricRank3(input: Mat3) u2 {
+    var a = input;
+    for (0..32) |_| {
+        var p: usize = 0;
+        var q: usize = 1;
+        var mx = @abs(a[0][1]);
+        for (0..3) |i| for (i + 1..3) |j| if (@abs(a[i][j]) > mx) {
+            mx = @abs(a[i][j]);
+            p = i;
+            q = j;
+        };
+        const scale = @max(@abs(a[0][0]), @max(@abs(a[1][1]), @abs(a[2][2])));
+        if (mx <= 1e-15 * @max(1.0, scale)) break;
+        const phi = 0.5 * std.math.atan2(2 * a[p][q], a[q][q] - a[p][p]);
+        const c = @cos(phi);
+        const ss = @sin(phi);
+        const app = a[p][p];
+        const aqq = a[q][q];
+        const apq = a[p][q];
+        a[p][p] = c * c * app - 2 * ss * c * apq + ss * ss * aqq;
+        a[q][q] = ss * ss * app + 2 * ss * c * apq + c * c * aqq;
+        a[p][q] = 0;
+        a[q][p] = 0;
+        for (0..3) |k| if (k != p and k != q) {
+            const akp = a[k][p];
+            const akq = a[k][q];
+            a[k][p] = c * akp - ss * akq;
+            a[p][k] = a[k][p];
+            a[k][q] = ss * akp + c * akq;
+            a[q][k] = a[k][q];
+        };
+    }
+    const largest = @max(@max(a[0][0], a[1][1]), a[2][2]);
+    if (!(largest > 0)) return 0;
+    const cutoff = largest * 1e-12;
+    var rank: u2 = 0;
+    for (0..3) |i| if (a[i][i] > cutoff) {
+        rank += 1;
+    };
+    return rank;
+}
+
+fn matrixRank3(a: Mat3) u2 {
+    var gram: Mat3 = .{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
+    for (0..3) |i| for (0..3) |j| for (0..3) |k| {
+        gram[i][j] += a[k][i] * a[k][j];
+    };
+    return symmetricRank3(gram);
 }
 
 fn movingCentroid(points: []const Vec3, weights: ?[]const f64, weight_scale: f64, sw: f64) Vec3 {
@@ -202,4 +283,24 @@ test "weighted noisy fit agrees with independent SVD reference" {
     const huge_weights = [_]f64{ 1e300, 2e300, 3e300, 4e300, 5e300 };
     const scaled = try superpose(&f, &m, &huge_weights, false);
     try std.testing.expectApproxEqAbs(got.rmsd, scaled.rmsd, 1e-14);
+}
+
+test "configuration and covariance ranks diagnose planar and collinear fits" {
+    const planar = [_]Vec3{ .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 0, 3, 0 }, .{ 2, 3, 0 } };
+    const planar_fixed = [_]Vec3{ .{ 1, 2, 3 }, .{ 1, 4, 3 }, .{ -2, 2, 3 }, .{ -2, 4, 3 } };
+    const p = try superpose(&planar_fixed, &planar, null, false);
+    try std.testing.expectEqual(@as(u2, 2), p.fixed_rank);
+    try std.testing.expectEqual(@as(u2, 2), p.moving_rank);
+    try std.testing.expectEqual(@as(u2, 2), p.covariance_rank);
+    try std.testing.expect(p.rotationUnique(false));
+    try std.testing.expect(!p.rotationUnique(true));
+
+    const line = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 2, 0, 0 }, .{ 4, 0, 0 } };
+    const line_fixed = [_]Vec3{ .{ 5, 1, 2 }, .{ 5, 2, 2 }, .{ 5, 3, 2 }, .{ 5, 5, 2 } };
+    const l = try superpose(&line_fixed, &line, null, false);
+    try std.testing.expectEqual(@as(u2, 1), l.fixed_rank);
+    try std.testing.expectEqual(@as(u2, 1), l.moving_rank);
+    try std.testing.expectEqual(@as(u2, 1), l.covariance_rank);
+    try std.testing.expect(!l.rotationUnique(false));
+    try std.testing.expectApproxEqAbs(@as(f64, 0), l.rmsd, 1e-12);
 }
