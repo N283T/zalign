@@ -2,7 +2,7 @@
 const std = @import("std");
 const pdb = @import("pdb.zig");
 const gzip = @import("gzip.zig");
-const fit = @import("fit.zig");
+const superposition = @import("superposition.zig");
 
 fn isMissing(s: []const u8) bool {
     return std.mem.eql(u8, s, ".") or std.mem.eql(u8, s, "?");
@@ -157,9 +157,9 @@ fn writeToken(writer: *std.Io.Writer, value: []const u8) !void {
 }
 
 /// Writes a coordinate-only mmCIF data block for the transformed mobile model.
-pub fn writeTransformed(structure: pdb.Structure, transform: fit.Transform, writer: *std.Io.Writer) !void {
+pub fn writeTransformed(structure: pdb.Structure, transform: superposition.Transform, writer: *std.Io.Writer) !void {
     try writer.writeAll(
-        "data_zsuperpose\n#\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n_atom_site.label_atom_id\n_atom_site.label_alt_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n_atom_site.label_seq_id\n_atom_site.pdbx_PDB_ins_code\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n_atom_site.occupancy\n_atom_site.B_iso_or_equiv\n_atom_site.auth_seq_id\n_atom_site.auth_comp_id\n_atom_site.auth_asym_id\n_atom_site.auth_atom_id\n_atom_site.pdbx_PDB_model_num\n",
+        "data_zalign\n#\nloop_\n_atom_site.group_PDB\n_atom_site.id\n_atom_site.type_symbol\n_atom_site.label_atom_id\n_atom_site.label_alt_id\n_atom_site.label_comp_id\n_atom_site.label_asym_id\n_atom_site.label_seq_id\n_atom_site.pdbx_PDB_ins_code\n_atom_site.Cartn_x\n_atom_site.Cartn_y\n_atom_site.Cartn_z\n_atom_site.occupancy\n_atom_site.B_iso_or_equiv\n_atom_site.auth_seq_id\n_atom_site.auth_comp_id\n_atom_site.auth_asym_id\n_atom_site.auth_atom_id\n_atom_site.pdbx_PDB_model_num\n",
     );
     for (structure.atoms, 0..) |atom, i| {
         const p = transform.apply(atom.coord);

@@ -3,7 +3,12 @@
 ## Project scope
 
 - This repository is an independent member of the ZBioKit family.
-- Its initial scope is **structural superposition and RMSD calculation with explicit atom correspondence**.
+- Its scope is **protein structure alignment, superposition, and scoring** in a
+  single CLI and repository. Do not split these responsibilities into separate
+  tools.
+- Keep internal alignment/matching, superposition, and scoring layers
+  independently testable. RMSD is the initial score; add TM-score, GDT, lDDT,
+  and other metrics incrementally from concrete use cases.
 - Keep the command-line tool useful on its own. The unified ZBioKit distribution is out of scope for now.
 - Prefer a small, testable MVP and evolve the interface from concrete use cases rather than building a large framework first.
 

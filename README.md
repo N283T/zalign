@@ -1,13 +1,14 @@
-# zsuperpose
+# zalign
 
-`zsuperpose` is a standalone Zig CLI for deterministic structural
-superposition and RMSD calculation with explicit atom correspondence. It is an
-independent member of the ZBioKit family.
+`zalign` is a protein structure alignment, superposition, and scoring tool
+written in Zig. It is a standalone CLI and library, and an independent member
+of the ZBioKit family. Here, **alignment means structural correspondence and
+geometric alignment**, not a sequence-alignment-only tool.
 
-This first MVP deliberately does one workflow well: fit one PDB or mmCIF model
-onto another, report the transform, and optionally write all transformed
-mobile atoms as PDB or coordinate-only mmCIF. Plain and gzip-compressed inputs
-are accepted.
+The MVP deliberately keeps the proven workflow small: establish explicit atom
+correspondence, fit one PDB or mmCIF model onto another, report RMSD and the
+transform, and optionally write all transformed mobile atoms as PDB or
+coordinate-only mmCIF. Plain and gzip-compressed inputs are accepted.
 
 ## Build
 
@@ -16,48 +17,65 @@ Zig 0.16.0 or newer is required. There are no runtime or package dependencies.
 ```sh
 zig build test
 zig build -Doptimize=ReleaseFast
-./zig-out/bin/zsuperpose --help
+./zig-out/bin/zalign --help
 ```
 
 ## Examples
 
 ```sh
 # C-alpha fit; strict correspondence is the default
-zsuperpose reference.pdb mobile.pdb
+zalign reference.pdb mobile.pdb
 
 # Backbone fit, tolerate missing atoms, and transform every mobile atom
-zsuperpose --select backbone --missing skip \
+zalign --select backbone --missing skip \
   --output mobile_fitted.pdb reference.pdb mobile.pdb
 
 # Occupancy-weighted fit with stable machine-readable output
-zsuperpose --select heavy --weight occupancy --json reference.pdb mobile.pdb
+zalign --select heavy --weight occupancy --json reference.pdb mobile.pdb
 
 # Compare both proper and improper orthogonal fits
-zsuperpose --allow-reflection reference.pdb mirror_image.pdb
+zalign --allow-reflection reference.pdb mirror_image.pdb
 
 # Select one model from an NMR PDB
-zsuperpose --ref-model 4 --mobile-model 7 ensemble.pdb ensemble.pdb
+zalign --ref-model 4 --mobile-model 7 ensemble.pdb ensemble.pdb
 
 # Cross-format comparison; gzip is detected from the file contents
-zsuperpose model.pdb model.cif.gz
+zalign model.pdb model.cif.gz
 
 # Explicitly map mobile chain B onto reference chain A
-zsuperpose --ref-chain A --mobile-chain B reference.cif mobile.cif
+zalign --ref-chain A --mobile-chain B reference.cif mobile.cif
 
 # Explicit file-order pairing when identifiers intentionally differ
-zsuperpose --match order reference.pdb renumbered-mobile.pdb
+zalign --match order reference.pdb renumbered-mobile.pdb
 
 # Pair arbitrary author-identified atoms using an explicit pair list
-zsuperpose --pairs atom-pairs.tsv reference.cif mobile.cif
+zalign --pairs atom-pairs.tsv reference.cif mobile.cif
 ```
 
 Diagnostics go to stderr; results go to stdout. Argument errors exit with
-status 2 and data, matching, fitting, or output errors exit nonzero.
+status 2 and data, alignment, superposition, scoring, or output errors exit
+nonzero.
+
+## Architecture and scope
+
+One CLI and repository own the complete structure-alignment workflow, while
+the implementation keeps three independently testable layers:
+
+1. `alignment`: residue/atom selection and correspondence
+2. `superposition`: rotation, translation, reflection policy, and transformed
+   coordinates
+3. `scoring`: metrics computed from an alignment and transform
+
+RMSD is the first scoring metric and is currently returned with the
+superposition result for CLI compatibility. The actual weighted RMSD
+calculation lives in the independent `scoring` module. Future TM-score, GDT,
+and lDDT implementations belong in the same CLI and repository rather than in
+separate tools. They are not claimed as implemented yet.
 
 ## Scientific definitions
 
 For corresponding reference coordinates `y_i`, mobile coordinates `x_i`, and
-non-negative weights `w_i`, zsuperpose minimizes
+non-negative weights `w_i`, zalign minimizes
 
 ```text
 sum_i w_i ||R x_i + t - y_i||^2
@@ -207,12 +225,14 @@ Implemented now:
 - uniform/occupancy/mass weights
 - proper and opt-in improper fitting
 - numerical geometry-rank and rotation-uniqueness diagnostics
+- independently testable alignment, superposition, and RMSD-scoring modules
 - text/JSON transform reporting and transformed PDB/mmCIF output
 
 Deliberately deferred:
 
 - metadata-preserving mmCIF transformed output
 - sequence alignment, automatic chain assignment, symmetry/assembly expansion
+- TM-score, GDT, lDDT, and additional structural scores
 - trajectories, batches, iterative outlier rejection, and custom weights
 
 These are explicit boundaries, not implied behaviors. The core API already

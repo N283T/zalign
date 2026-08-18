@@ -1,6 +1,6 @@
 //! Minimal, strict PDB coordinate reader and coordinate-preserving writer.
 const std = @import("std");
-const fit = @import("fit.zig");
+const superposition = @import("superposition.zig");
 const gzip = @import("gzip.zig");
 
 pub const Atom = struct {
@@ -15,7 +15,7 @@ pub const Atom = struct {
     element: []const u8,
     occupancy: f64,
     bfactor: f64,
-    coord: fit.Vec3,
+    coord: superposition.Vec3,
 };
 
 pub const Structure = struct {
@@ -108,7 +108,7 @@ pub fn parseDataOwned(allocator: std.mem.Allocator, data: []u8, wanted_model: u3
 
 /// Writes the chosen mobile model as coordinate records. Original PDB columns
 /// are preserved except XYZ; non-coordinate records are intentionally omitted.
-pub fn writeTransformed(structure: Structure, transform: fit.Transform, writer: *std.Io.Writer) !void {
+pub fn writeTransformed(structure: Structure, transform: superposition.Transform, writer: *std.Io.Writer) !void {
     for (structure.atoms, 0..) |atom, atom_index| {
         const p = transform.apply(atom.coord);
         for (p) |x| if (x < -999.9995 or x >= 9999.9995) return error.CoordinateOutOfPdbRange;

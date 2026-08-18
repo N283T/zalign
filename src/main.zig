@@ -1,27 +1,28 @@
 const std = @import("std");
-const z = @import("zsuperpose");
+const z = @import("zalign");
 
 const Config = struct {
     fixed_path: []const u8,
     moving_path: []const u8,
     output_path: ?[]const u8 = null,
-    selection: z.correspondence.Selection = .ca,
-    missing: z.correspondence.Missing = .strict,
-    weight: z.correspondence.Weight = .uniform,
+    selection: z.alignment.Selection = .ca,
+    missing: z.alignment.Missing = .strict,
+    weight: z.alignment.Weight = .uniform,
     reflection: bool = false,
     json: bool = false,
     fixed_model: u32 = 1,
     moving_model: u32 = 1,
     fixed_chain: ?[]const u8 = null,
     moving_chain: ?[]const u8 = null,
-    match_mode: z.correspondence.MatchMode = .identity,
+    match_mode: z.alignment.MatchMode = .identity,
     pairs_path: ?[]const u8 = null,
 };
 
 fn usage(writer: *std.Io.Writer) !void {
     try writer.writeAll(
-        \\Usage: zsuperpose [OPTIONS] REFERENCE.{pdb,cif} MOBILE.{pdb,cif}
+        \\Usage: zalign [OPTIONS] REFERENCE.{pdb,cif} MOBILE.{pdb,cif}
         \\
+        \\Protein structure alignment, superposition, and RMSD scoring.
         \\Fit MOBILE onto REFERENCE using author chain/residue/insertion/atom-name keys.
         \\
         \\Options:
@@ -66,18 +67,18 @@ fn parseArgs(args: []const []const u8) !?Config {
         } else if (std.mem.eql(u8, a, "--select")) {
             correspondence_option_seen = true;
             const v = try value(args, &i);
-            dummy.selection = std.meta.stringToEnum(z.correspondence.Selection, v) orelse return error.InvalidSelection;
+            dummy.selection = std.meta.stringToEnum(z.alignment.Selection, v) orelse return error.InvalidSelection;
         } else if (std.mem.eql(u8, a, "--missing")) {
             correspondence_option_seen = true;
             const v = try value(args, &i);
-            dummy.missing = std.meta.stringToEnum(z.correspondence.Missing, v) orelse return error.InvalidMissingPolicy;
+            dummy.missing = std.meta.stringToEnum(z.alignment.Missing, v) orelse return error.InvalidMissingPolicy;
         } else if (std.mem.eql(u8, a, "--weight")) {
             const v = try value(args, &i);
-            dummy.weight = std.meta.stringToEnum(z.correspondence.Weight, v) orelse return error.InvalidWeight;
+            dummy.weight = std.meta.stringToEnum(z.alignment.Weight, v) orelse return error.InvalidWeight;
         } else if (std.mem.eql(u8, a, "--match")) {
             correspondence_option_seen = true;
             const v = try value(args, &i);
-            dummy.match_mode = std.meta.stringToEnum(z.correspondence.MatchMode, v) orelse return error.InvalidMatchMode;
+            dummy.match_mode = std.meta.stringToEnum(z.alignment.MatchMode, v) orelse return error.InvalidMatchMode;
         } else if (std.mem.eql(u8, a, "--ref-model")) dummy.fixed_model = std.fmt.parseInt(u32, try value(args, &i), 10) catch return error.InvalidModel else if (std.mem.eql(u8, a, "--mobile-model")) dummy.moving_model = std.fmt.parseInt(u32, try value(args, &i), 10) catch return error.InvalidModel else if (std.mem.eql(u8, a, "--ref-chain")) dummy.fixed_chain = try value(args, &i) else if (std.mem.eql(u8, a, "--mobile-chain")) dummy.moving_chain = try value(args, &i) else if (std.mem.startsWith(u8, a, "-")) return error.UnknownOption else {
             if (n >= 2) return error.TooManyArguments;
             paths[n] = a;
@@ -111,7 +112,7 @@ pub fn main(init: std.process.Init) !void {
     const az = try init.minimal.args.toSlice(init.arena.allocator());
     const args: []const []const u8 = @ptrCast(az);
     const config = parseArgs(args) catch |err| {
-        std.debug.print("zsuperpose: {s}\n", .{@errorName(err)});
+        std.debug.print("zalign: {s}\n", .{@errorName(err)});
         std.process.exit(2);
     } orelse {
         var buf: [4096]u8 = undefined;
@@ -121,23 +122,23 @@ pub fn main(init: std.process.Init) !void {
         return;
     };
     var fixed = parseStructure(allocator, io, config.fixed_path, config.fixed_model) catch |err| {
-        std.debug.print("zsuperpose: reference: {s}\n", .{@errorName(err)});
+        std.debug.print("zalign: reference: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     defer fixed.deinit();
     var moving = parseStructure(allocator, io, config.moving_path, config.moving_model) catch |err| {
-        std.debug.print("zsuperpose: mobile: {s}\n", .{@errorName(err)});
+        std.debug.print("zalign: mobile: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     defer moving.deinit();
     const fixed_atoms = filterAtoms(allocator, fixed.atoms, config.fixed_chain, null) catch |err| {
-        std.debug.print("zsuperpose: reference selection: {s}\n", .{@errorName(err)});
+        std.debug.print("zalign: reference selection: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     defer allocator.free(fixed_atoms);
     const mapped_chain = if (config.fixed_chain != null and config.moving_chain != null) config.fixed_chain else null;
     const moving_atoms = filterAtoms(allocator, moving.atoms, config.moving_chain, mapped_chain) catch |err| {
-        std.debug.print("zsuperpose: mobile selection: {s}\n", .{@errorName(err)});
+        std.debug.print("zalign: mobile selection: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     defer allocator.free(moving_atoms);
@@ -146,53 +147,53 @@ pub fn main(init: std.process.Init) !void {
     defer if (explicit_pairs) |*pairs| pairs.deinit();
     if (config.pairs_path) |path| {
         explicit_pairs = z.pairfile.parseFile(allocator, io, path) catch |err| {
-            std.debug.print("zsuperpose: pairs: {s}\n", .{@errorName(err)});
+            std.debug.print("zalign: pairs: {s}\n", .{@errorName(err)});
             std.process.exit(1);
         };
     }
-    var corr = (if (explicit_pairs) |pairs| z.correspondence.matchExplicit(allocator, fixed_atoms, moving_atoms, pairs.pairs, config.weight) else switch (config.match_mode) {
-        .identity => z.correspondence.match(allocator, fixed_atoms, moving_atoms, config.selection, .skip, config.weight),
-        .order => z.correspondence.matchOrder(allocator, fixed_atoms, moving_atoms, config.selection, config.weight),
+    var alignment_result = (if (explicit_pairs) |pairs| z.alignment.matchExplicit(allocator, fixed_atoms, moving_atoms, pairs.pairs, config.weight) else switch (config.match_mode) {
+        .identity => z.alignment.match(allocator, fixed_atoms, moving_atoms, config.selection, .skip, config.weight),
+        .order => z.alignment.matchOrder(allocator, fixed_atoms, moving_atoms, config.selection, config.weight),
     }) catch |err| {
-        std.debug.print("zsuperpose: correspondence: {s}\n", .{@errorName(err)});
+        std.debug.print("zalign: alignment: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
-    defer corr.deinit();
-    if (config.pairs_path == null and config.match_mode == .identity and config.missing == .strict and (corr.unmatched_fixed != 0 or corr.unmatched_moving != 0)) {
-        std.debug.print("zsuperpose: correspondence: UnmatchedAtoms (reference {d}, mobile {d}); use --missing skip to fit the intersection\n", .{ corr.unmatched_fixed, corr.unmatched_moving });
+    defer alignment_result.deinit();
+    if (config.pairs_path == null and config.match_mode == .identity and config.missing == .strict and (alignment_result.unmatched_fixed != 0 or alignment_result.unmatched_moving != 0)) {
+        std.debug.print("zalign: alignment: UnmatchedAtoms (reference {d}, mobile {d}); use --missing skip to fit the intersection\n", .{ alignment_result.unmatched_fixed, alignment_result.unmatched_moving });
         std.process.exit(1);
     }
-    const fp = try allocator.alloc(z.fit.Vec3, corr.pairs.len);
+    const fp = try allocator.alloc(z.superposition.Vec3, alignment_result.pairs.len);
     defer allocator.free(fp);
-    const mp = try allocator.alloc(z.fit.Vec3, corr.pairs.len);
+    const mp = try allocator.alloc(z.superposition.Vec3, alignment_result.pairs.len);
     defer allocator.free(mp);
-    const ws = try allocator.alloc(f64, corr.pairs.len);
+    const ws = try allocator.alloc(f64, alignment_result.pairs.len);
     defer allocator.free(ws);
-    for (corr.pairs, 0..) |p, j| {
+    for (alignment_result.pairs, 0..) |p, j| {
         fp[j] = fixed_atoms[p.fixed].coord;
         mp[j] = moving_atoms[p.moving].coord;
         ws[j] = p.weight;
     }
-    const transform = z.fit.superpose(fp, mp, ws, config.reflection) catch |err| {
-        std.debug.print("zsuperpose: fit: {s}\n", .{@errorName(err)});
+    const transform = z.superposition.superpose(fp, mp, ws, config.reflection) catch |err| {
+        std.debug.print("zalign: superposition: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     const rotation_unique = transform.rotationUnique(config.reflection);
     if (!rotation_unique) {
-        std.debug.print("zsuperpose: warning: rank-{d} cross-covariance; the optimal transform is not unique under the selected reflection policy\n", .{transform.covariance_rank});
+        std.debug.print("zalign: warning: rank-{d} cross-covariance; the optimal transform is not unique under the selected reflection policy\n", .{transform.covariance_rank});
     }
     var outbuf: [16384]u8 = undefined;
     var out = std.Io.File.stdout().writer(io, &outbuf);
     const match_name = if (config.pairs_path != null) "pairs" else @tagName(config.match_mode);
     if (config.json) {
-        try out.interface.print("{{\"rmsd_angstrom\":{d:.9},\"matched_atoms\":{d},\"selected_reference\":{d},\"selected_mobile\":{d},\"unmatched_reference\":{d},\"unmatched_mobile\":{d},\"selection\":\"{s}\",\"match\":\"{s}\",\"missing_policy\":\"{s}\",\"weight\":\"{s}\",\"reference_model\":{d},\"mobile_model\":{d},\"reflection_allowed\":{s},\"reflected\":{s},\"determinant\":{d:.0},\"reference_geometry_rank\":{d},\"mobile_geometry_rank\":{d},\"cross_covariance_rank\":{d},\"rotation_unique\":{s},\"rotation\":[[{d:.12},{d:.12},{d:.12}],[{d:.12},{d:.12},{d:.12}],[{d:.12},{d:.12},{d:.12}]],\"translation_angstrom\":[{d:.12},{d:.12},{d:.12}]}}\n", .{ transform.rmsd, corr.pairs.len, corr.selected_fixed, corr.selected_moving, corr.unmatched_fixed, corr.unmatched_moving, if (config.pairs_path != null) "explicit" else @tagName(config.selection), match_name, if (config.pairs_path != null) "exact" else @tagName(config.missing), @tagName(config.weight), config.fixed_model, config.moving_model, if (config.reflection) "true" else "false", if (transform.determinant < 0) "true" else "false", transform.determinant, transform.fixed_rank, transform.moving_rank, transform.covariance_rank, if (rotation_unique) "true" else "false", transform.rotation[0][0], transform.rotation[0][1], transform.rotation[0][2], transform.rotation[1][0], transform.rotation[1][1], transform.rotation[1][2], transform.rotation[2][0], transform.rotation[2][1], transform.rotation[2][2], transform.translation[0], transform.translation[1], transform.translation[2] });
+        try out.interface.print("{{\"rmsd_angstrom\":{d:.9},\"matched_atoms\":{d},\"selected_reference\":{d},\"selected_mobile\":{d},\"unmatched_reference\":{d},\"unmatched_mobile\":{d},\"selection\":\"{s}\",\"match\":\"{s}\",\"missing_policy\":\"{s}\",\"weight\":\"{s}\",\"reference_model\":{d},\"mobile_model\":{d},\"reflection_allowed\":{s},\"reflected\":{s},\"determinant\":{d:.0},\"reference_geometry_rank\":{d},\"mobile_geometry_rank\":{d},\"cross_covariance_rank\":{d},\"rotation_unique\":{s},\"rotation\":[[{d:.12},{d:.12},{d:.12}],[{d:.12},{d:.12},{d:.12}],[{d:.12},{d:.12},{d:.12}]],\"translation_angstrom\":[{d:.12},{d:.12},{d:.12}]}}\n", .{ transform.rmsd, alignment_result.pairs.len, alignment_result.selected_fixed, alignment_result.selected_moving, alignment_result.unmatched_fixed, alignment_result.unmatched_moving, if (config.pairs_path != null) "explicit" else @tagName(config.selection), match_name, if (config.pairs_path != null) "exact" else @tagName(config.missing), @tagName(config.weight), config.fixed_model, config.moving_model, if (config.reflection) "true" else "false", if (transform.determinant < 0) "true" else "false", transform.determinant, transform.fixed_rank, transform.moving_rank, transform.covariance_rank, if (rotation_unique) "true" else "false", transform.rotation[0][0], transform.rotation[0][1], transform.rotation[0][2], transform.rotation[1][0], transform.rotation[1][1], transform.rotation[1][2], transform.rotation[2][0], transform.rotation[2][1], transform.rotation[2][2], transform.translation[0], transform.translation[1], transform.translation[2] });
     } else {
-        try out.interface.print("RMSD {d:.6} A\nMatched atoms: {d} (reference selected {d}, mobile selected {d})\nUnmatched: reference {d}, mobile {d}\nDeterminant: {d:.0}\nGeometry rank: reference {d}, mobile {d}, cross-covariance {d}\nRotation unique: {s}\nRotation:\n  {d:.9} {d:.9} {d:.9}\n  {d:.9} {d:.9} {d:.9}\n  {d:.9} {d:.9} {d:.9}\nTranslation (A): {d:.9} {d:.9} {d:.9}\n", .{ transform.rmsd, corr.pairs.len, corr.selected_fixed, corr.selected_moving, corr.unmatched_fixed, corr.unmatched_moving, transform.determinant, transform.fixed_rank, transform.moving_rank, transform.covariance_rank, if (rotation_unique) "yes" else "no", transform.rotation[0][0], transform.rotation[0][1], transform.rotation[0][2], transform.rotation[1][0], transform.rotation[1][1], transform.rotation[1][2], transform.rotation[2][0], transform.rotation[2][1], transform.rotation[2][2], transform.translation[0], transform.translation[1], transform.translation[2] });
+        try out.interface.print("RMSD {d:.6} A\nMatched atoms: {d} (reference selected {d}, mobile selected {d})\nUnmatched: reference {d}, mobile {d}\nDeterminant: {d:.0}\nGeometry rank: reference {d}, mobile {d}, cross-covariance {d}\nRotation unique: {s}\nRotation:\n  {d:.9} {d:.9} {d:.9}\n  {d:.9} {d:.9} {d:.9}\n  {d:.9} {d:.9} {d:.9}\nTranslation (A): {d:.9} {d:.9} {d:.9}\n", .{ transform.rmsd, alignment_result.pairs.len, alignment_result.selected_fixed, alignment_result.selected_moving, alignment_result.unmatched_fixed, alignment_result.unmatched_moving, transform.determinant, transform.fixed_rank, transform.moving_rank, transform.covariance_rank, if (rotation_unique) "yes" else "no", transform.rotation[0][0], transform.rotation[0][1], transform.rotation[0][2], transform.rotation[1][0], transform.rotation[1][1], transform.rotation[1][2], transform.rotation[2][0], transform.rotation[2][1], transform.rotation[2][2], transform.translation[0], transform.translation[1], transform.translation[2] });
     }
     try out.interface.flush();
     if (config.output_path) |path| {
         if (std.mem.endsWith(u8, path, ".gz")) {
-            std.debug.print("zsuperpose: compressed output is not supported; use .pdb, .cif, or .mmcif\n", .{});
+            std.debug.print("zalign: compressed output is not supported; use .pdb, .cif, or .mmcif\n", .{});
             std.process.exit(2);
         }
         const file = try std.Io.Dir.cwd().createFile(io, path, .{});
@@ -209,19 +210,19 @@ pub fn main(init: std.process.Init) !void {
 }
 
 test "CLI defaults and explicit correspondence options" {
-    const defaults = [_][]const u8{ "zsuperpose", "reference.pdb", "mobile.cif.gz" };
+    const defaults = [_][]const u8{ "zalign", "reference.pdb", "mobile.cif.gz" };
     const a = (try parseArgs(&defaults)).?;
-    try std.testing.expectEqual(z.correspondence.Selection.ca, a.selection);
-    try std.testing.expectEqual(z.correspondence.MatchMode.identity, a.match_mode);
-    const explicit = [_][]const u8{ "zsuperpose", "--match", "order", "--ref-chain", "A", "--mobile-chain", "B", "r.cif", "m.cif" };
+    try std.testing.expectEqual(z.alignment.Selection.ca, a.selection);
+    try std.testing.expectEqual(z.alignment.MatchMode.identity, a.match_mode);
+    const explicit = [_][]const u8{ "zalign", "--match", "order", "--ref-chain", "A", "--mobile-chain", "B", "r.cif", "m.cif" };
     const b = (try parseArgs(&explicit)).?;
-    try std.testing.expectEqual(z.correspondence.MatchMode.order, b.match_mode);
+    try std.testing.expectEqual(z.alignment.MatchMode.order, b.match_mode);
     try std.testing.expectEqualStrings("A", b.fixed_chain.?);
     try std.testing.expectEqualStrings("B", b.moving_chain.?);
 
-    const pair_args = [_][]const u8{ "zsuperpose", "--pairs", "atoms.tsv", "r.pdb", "m.pdb" };
+    const pair_args = [_][]const u8{ "zalign", "--pairs", "atoms.tsv", "r.pdb", "m.pdb" };
     const c = (try parseArgs(&pair_args)).?;
     try std.testing.expectEqualStrings("atoms.tsv", c.pairs_path.?);
-    const conflicting = [_][]const u8{ "zsuperpose", "--pairs", "atoms.tsv", "--select", "ca", "r.pdb", "m.pdb" };
+    const conflicting = [_][]const u8{ "zalign", "--pairs", "atoms.tsv", "--select", "ca", "r.pdb", "m.pdb" };
     try std.testing.expectError(error.PairsOptionConflict, parseArgs(&conflicting));
 }

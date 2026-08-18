@@ -1,8 +1,9 @@
 //! Weighted least-squares rigid superposition.
 const std = @import("std");
+const scoring = @import("scoring.zig");
 
-pub const Vec3 = [3]f64;
-pub const Mat3 = [3][3]f64;
+pub const Vec3 = scoring.Vec3;
+pub const Mat3 = scoring.Mat3;
 
 pub const Transform = struct {
     rotation: Mat3,
@@ -30,12 +31,13 @@ pub const Transform = struct {
     }
 };
 
-pub const FitError = error{ LengthMismatch, TooFewPoints, InvalidWeight, ZeroTotalWeight, NonFiniteCoordinate };
+pub const SuperpositionError = scoring.ScoreError || error{TooFewPoints};
+pub const FitError = SuperpositionError;
 
 /// Fits `moving` onto `fixed`. Weights are per-pair and need not be normalized.
 /// The default proper fit has det(R)=+1. With allow_reflection, the better of
 /// proper and improper orthogonal fits is returned.
-pub fn superpose(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, allow_reflection: bool) FitError!Transform {
+pub fn superpose(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, allow_reflection: bool) SuperpositionError!Transform {
     if (fixed.len != moving.len or (weights != null and weights.?.len != fixed.len)) return error.LengthMismatch;
     if (fixed.len < 3) return error.TooFewPoints;
     var best = try properFit(fixed, moving, weights, false);
@@ -47,7 +49,7 @@ pub fn superpose(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f6
     return best;
 }
 
-fn properFit(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, reflect_x: bool) FitError!Transform {
+fn properFit(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, reflect_x: bool) SuperpositionError!Transform {
     var cf = Vec3{ 0, 0, 0 };
     var cm = Vec3{ 0, 0, 0 };
     var sw: f64 = 0;
@@ -114,21 +116,11 @@ fn properFit(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, r
     for (0..3) |i| {
         for (0..3) |j| t[i] -= r[i][j] * original_cm[j];
     }
-    var ss: f64 = 0;
-    for (fixed, moving, 0..) |a, b, i| {
-        const w = if (weights) |ws| ws[i] / weight_scale else 1.0;
-        var d2: f64 = 0;
-        for (0..3) |k| {
-            var v = t[k] - a[k];
-            for (0..3) |j| v += r[k][j] * b[j];
-            d2 += v * v;
-        }
-        ss += w * d2;
-    }
+    const rmsd = try scoring.weightedRmsd(fixed, moving, weights, r, t);
     return .{
         .rotation = r,
         .translation = t,
-        .rmsd = @sqrt(@max(0, ss / sw)),
+        .rmsd = rmsd,
         .determinant = if (reflect_x) -1 else 1,
         .fixed_rank = fixed_rank,
         .moving_rank = moving_rank,

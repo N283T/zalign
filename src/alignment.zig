@@ -1,4 +1,4 @@
-//! Deterministic author-identifier atom correspondence.
+//! Deterministic atom correspondence for structural alignment.
 const std = @import("std");
 const pdb = @import("pdb.zig");
 

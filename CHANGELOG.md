@@ -12,6 +12,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Numerical geometry-rank diagnostics for the reference, mobile, and
   cross-covariance matrices, including an explicit non-unique-rotation warning.
 - Explicit one-to-one atom correspondence files via `--pairs FILE`.
+- An independently testable RMSD scoring module, establishing separate
+  alignment, superposition, and scoring layers.
+
+### Changed
+
+- Renamed the project, package, library module, and CLI from `zsuperpose` to
+  `zalign` to cover protein structure alignment, superposition, and scoring in
+  one tool.
 
 ## [0.1.0] - 2026-08-17
 
@@ -27,5 +35,5 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional reflection and transformed PDB/mmCIF coordinate output.
 - Human-readable and JSON result formats.
 
-[Unreleased]: https://github.com/N283T/zsuperpose/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/N283T/zsuperpose/tree/v0.1.0
+[Unreleased]: https://github.com/N283T/zalign/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/N283T/zalign/tree/v0.1.0

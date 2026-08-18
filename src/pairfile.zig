@@ -1,11 +1,11 @@
 //! Parser for explicit author-identifier atom pair lists.
 const std = @import("std");
 const gzip = @import("gzip.zig");
-const correspondence = @import("correspondence.zig");
+const alignment = @import("alignment.zig");
 
 pub const File = struct {
     source: []u8,
-    pairs: []correspondence.ExplicitPair,
+    pairs: []alignment.ExplicitPair,
     allocator: std.mem.Allocator,
 
     pub fn deinit(self: *File) void {
@@ -14,7 +14,7 @@ pub const File = struct {
     }
 };
 
-fn identity(chain_text: []const u8, seq_text: []const u8, ins_text: []const u8, atom_name: []const u8) !correspondence.AtomIdentity {
+fn identity(chain_text: []const u8, seq_text: []const u8, ins_text: []const u8, atom_name: []const u8) !alignment.AtomIdentity {
     if (atom_name.len == 0) return error.InvalidPairAtomName;
     const chain = if (std.mem.eql(u8, chain_text, ".") or std.mem.eql(u8, chain_text, "?")) "" else chain_text;
     const ins_code: u8 = if (std.mem.eql(u8, ins_text, ".") or std.mem.eql(u8, ins_text, "?")) ' ' else if (ins_text.len == 1) ins_text[0] else return error.InvalidPairInsertionCode;
@@ -33,7 +33,7 @@ pub fn parseFile(allocator: std.mem.Allocator, io: std.Io, path: []const u8) !Fi
 /// insertion code.
 pub fn parseDataOwned(allocator: std.mem.Allocator, data: []u8) !File {
     errdefer allocator.free(data);
-    var pairs = std.ArrayList(correspondence.ExplicitPair).empty;
+    var pairs = std.ArrayList(alignment.ExplicitPair).empty;
     errdefer pairs.deinit(allocator);
     var lines = std.mem.splitScalar(u8, data, '\n');
     while (lines.next()) |raw_line| {
