@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Explicit one-to-one atom correspondence files via `--pairs FILE`.
 - An independently testable RMSD scoring module, establishing separate
   alignment, superposition, and scoring layers.
+- Deterministic single-chain CA correspondence via `--match sequence`, using
+  exact residue-name longest common subsequence matching for renumbering and
+  insertions/deletions without guessing mutation equivalences.
 
 ### Changed
 

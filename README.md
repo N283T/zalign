@@ -48,6 +48,10 @@ zalign --ref-chain A --mobile-chain B reference.cif mobile.cif
 # Explicit file-order pairing when identifiers intentionally differ
 zalign --match order reference.pdb renumbered-mobile.pdb
 
+# Align renumbered single chains by exact residue-name sequence, allowing gaps
+zalign --match sequence --missing skip \
+  --ref-chain A --mobile-chain B reference.cif mobile.cif
+
 # Pair arbitrary author-identified atoms using an explicit pair list
 zalign --pairs atom-pairs.tsv reference.cif mobile.cif
 ```
@@ -116,11 +120,11 @@ The identity key is:
 (author chain ID, author residue number, insertion code, atom name)
 ```
 
-Residue name is intentionally not part of the key, so the same atom at a
-mutated residue can correspond. No sequence alignment, chain assignment, or
-atom-name guessing is performed. The default `--missing strict` rejects any
-unmatched selected key. `--missing skip` fits the intersection and reports
-dropped counts. At least three pairs are required.
+Residue name is intentionally not part of the identity key, so the same atom
+at a mutated residue can correspond. Identity mode performs no sequence
+alignment, chain assignment, or atom-name guessing. The default `--missing
+strict` rejects any unmatched selected key. `--missing skip` fits the
+intersection and reports dropped counts. At least three pairs are required.
 
 For mmCIF, `auth_atom_id`, `auth_comp_id`, `auth_asym_id`, and `auth_seq_id`
 are preferred, with the corresponding `label_*` columns as fallbacks. This
@@ -134,6 +138,26 @@ The opt-in `--match order` mode pairs the independently selected,
 altloc-collapsed atom lists in file order and requires equal counts. It is
 useful for deliberately renumbered structures, but performs no chemical check;
 `identity` remains the safer default.
+
+The opt-in `--match sequence` mode is a conservative first sequence-derived
+correspondence for renumbered chains and simple insertions/deletions. It:
+
+- operates on CA atoms only (`--select ca`),
+- requires each filtered input to contain exactly one author chain,
+- computes a longest common subsequence (LCS) of exact, case-sensitive residue
+  names in coordinate-record order, and
+- pairs the CA atoms of the retained residue-name matches.
+
+It does not use a substitution matrix: a mutation is represented as one
+unmatched residue on each side rather than being guessed as a correspondence.
+Repeated-residue ties are deterministic: an exact diagonal match wins first,
+then a reference-side gap. With `--missing strict`, any residue omitted by the
+LCS is an error; use `--missing skip` to accept substitutions or gaps and fit
+the reported intersection. Multi-chain inputs must be narrowed explicitly
+with `--ref-chain` and `--mobile-chain`; automatic chain assignment remains out
+of scope. The implementation uses quadratic time and one byte per pair of
+input residues for traceback, so it targets ordinary protein chains rather
+than chromosome-scale sequences.
 
 `--pairs FILE` reads an explicit one-to-one pair list and bypasses `--select`,
 `--missing`, `--match`, and chain filtering. Those options are rejected when
@@ -199,13 +223,14 @@ than truncated; mmCIF output does not have those PDB field-width limitations.
 ## Validation
 
 The test suite includes exact rotation/translation, a mirrored tetrahedron,
-strict/skip correspondence, altloc selection, and a weighted noisy fixture
-whose transform and RMSD were independently generated with NumPy SVD. Local
-development smoke tests use clean AlphaFold DB PDBs under `/Users/nagaet/pdb`
-and experimental structures for alternate locations, insertion codes, and
-multiple models. PyMOL 3.1 `pair_fit` is the external oracle for explicit,
-unweighted proper fits; `align` is not used because it adds sequence alignment
-and outlier rejection.
+strict/skip correspondence, altloc selection, sequence-derived correspondence
+across renumbering and a residue replacement, multi-chain rejection, and a
+weighted noisy fixture whose transform and RMSD were independently generated
+with NumPy SVD. Local development smoke tests use clean AlphaFold DB structures
+under `/Users/nagaet/pdb` and experimental structures for alternate locations,
+insertion codes, and multiple models. PyMOL 3.1 `pair_fit` is the external
+oracle for explicit, unweighted proper fits; `align` is not used because it
+adds sequence alignment and outlier rejection.
 
 `/Users/nagaet/pdb` is read-only validation input. No source dataset is copied
 or modified by the tool or tests.
@@ -219,7 +244,7 @@ Implemented now:
 - `ATOM`/`HETATM`, altlocs, insertion codes, and specified models
 - author-identity correspondence with strict or intersection behavior
 - explicit reference/mobile chain selection and mapping
-- explicit identity or equal-length file-order correspondence
+- identity, equal-length file-order, and exact-residue LCS CA correspondence
 - custom one-to-one author-identifier pair files
 - CA/backbone/heavy/all selection
 - uniform/occupancy/mass weights
@@ -231,7 +256,8 @@ Implemented now:
 Deliberately deferred:
 
 - metadata-preserving mmCIF transformed output
-- sequence alignment, automatic chain assignment, symmetry/assembly expansion
+- substitution-matrix sequence alignment, automatic chain assignment,
+  symmetry/assembly expansion
 - TM-score, GDT, lDDT, and additional structural scores
 - trajectories, batches, iterative outlier rejection, and custom weights
 

@@ -5,7 +5,7 @@ const pdb = @import("pdb.zig");
 pub const Selection = enum { ca, backbone, heavy, all };
 pub const Missing = enum { strict, skip };
 pub const Weight = enum { uniform, occupancy, mass };
-pub const MatchMode = enum { identity, order };
+pub const MatchMode = enum { identity, order, sequence };
 pub const Pair = struct { fixed: usize, moving: usize, weight: f64 };
 pub const AtomIdentity = struct { chain: []const u8, res_seq: i32, ins_code: u8, name: []const u8 };
 pub const ExplicitPair = struct { fixed: AtomIdentity, moving: AtomIdentity };
@@ -144,6 +144,86 @@ pub fn matchOrder(allocator: std.mem.Allocator, fixed: []const pdb.Atom, moving:
     return .{ .pairs = pairs, .selected_fixed = fi.len, .selected_moving = mi.len, .unmatched_fixed = 0, .unmatched_moving = 0, .allocator = allocator };
 }
 
+fn requireSingleChain(atoms: []const pdb.Atom, selected_indices: []const usize) !void {
+    if (selected_indices.len == 0) return;
+    const chain = atoms[selected_indices[0]].chain;
+    for (selected_indices[1..]) |i| {
+        if (!std.mem.eql(u8, chain, atoms[i].chain)) return error.SequenceMatchRequiresSingleChain;
+    }
+}
+
+/// Aligns two single-chain CA sequences by longest common subsequence of exact
+/// residue names, then returns the corresponding CA atom pairs. This deliberately
+/// conservative first sequence mode never treats a substitution as a match.
+/// Traceback ties prefer an exact match, then a reference-side gap.
+pub fn matchSequence(allocator: std.mem.Allocator, fixed: []const pdb.Atom, moving: []const pdb.Atom, weight: Weight) !Result {
+    const fi = try uniqueSelected(allocator, fixed, .ca);
+    defer allocator.free(fi);
+    const mi = try uniqueSelected(allocator, moving, .ca);
+    defer allocator.free(mi);
+    try requireSingleChain(fixed, fi);
+    try requireSingleChain(moving, mi);
+
+    const cell_count = std.math.mul(usize, fi.len, mi.len) catch return error.SequenceAlignmentTooLarge;
+    const directions = try allocator.alloc(u8, cell_count);
+    defer allocator.free(directions);
+    const previous = try allocator.alloc(u32, mi.len + 1);
+    defer allocator.free(previous);
+    const current = try allocator.alloc(u32, mi.len + 1);
+    defer allocator.free(current);
+    @memset(previous, 0);
+    for (fi, 0..) |fidx, ii| {
+        current[0] = 0;
+        for (mi, 0..) |midx, jj| {
+            const diagonal = previous[jj] + 1;
+            const up = previous[jj + 1];
+            const left = current[jj];
+            const cell = ii * mi.len + jj;
+            if (std.mem.eql(u8, fixed[fidx].res_name, moving[midx].res_name) and diagonal >= up and diagonal >= left) {
+                current[jj + 1] = diagonal;
+                directions[cell] = 1;
+            } else if (up >= left) {
+                current[jj + 1] = up;
+                directions[cell] = 2;
+            } else {
+                current[jj + 1] = left;
+                directions[cell] = 3;
+            }
+        }
+        @memcpy(previous, current);
+    }
+
+    var pairs = std.ArrayList(Pair).empty;
+    errdefer pairs.deinit(allocator);
+    var i = fi.len;
+    var j = mi.len;
+    while (i > 0 and j > 0) {
+        switch (directions[(i - 1) * mi.len + (j - 1)]) {
+            1 => {
+                const fidx = fi[i - 1];
+                const midx = mi[j - 1];
+                try pairs.append(allocator, .{ .fixed = fidx, .moving = midx, .weight = try pairWeight(fixed[fidx], moving[midx], weight) });
+                i -= 1;
+                j -= 1;
+            },
+            2 => i -= 1,
+            3 => j -= 1,
+            else => unreachable,
+        }
+    }
+    std.mem.reverse(Pair, pairs.items);
+    if (pairs.items.len < 3) return error.TooFewMatchedAtoms;
+    const matched = pairs.items.len;
+    return .{
+        .pairs = try pairs.toOwnedSlice(allocator),
+        .selected_fixed = fi.len,
+        .selected_moving = mi.len,
+        .unmatched_fixed = fi.len - matched,
+        .unmatched_moving = mi.len - matched,
+        .allocator = allocator,
+    };
+}
+
 /// Matches an explicit, one-to-one list of author-identifier atom pairs.
 /// Alternate locations use the same deterministic occupancy rule as other
 /// correspondence modes. Every requested identity must exist exactly once
@@ -214,6 +294,52 @@ test "order mode ignores identifier differences" {
     var result = try matchOrder(allocator, &fixed, &moving, .ca, .uniform);
     defer result.deinit();
     try std.testing.expectEqual(@as(usize, 3), result.pairs.len);
+}
+
+test "sequence mode maps renumbered CA residues across an insertion" {
+    const allocator = std.testing.allocator;
+    var fixed = [_]pdb.Atom{ testAtom("CA", 1, ' ', 1, 1), testAtom("CA", 2, ' ', 1, 2), testAtom("CA", 3, ' ', 1, 3), testAtom("CA", 4, ' ', 1, 4) };
+    fixed[0].res_name = "ALA";
+    fixed[1].res_name = "GLY";
+    fixed[2].res_name = "SER";
+    fixed[3].res_name = "LEU";
+    var moving = [_]pdb.Atom{ testAtom("CA", 11, ' ', 1, 1), testAtom("CA", 12, ' ', 1, 9), testAtom("CA", 13, ' ', 1, 3), testAtom("CA", 14, ' ', 1, 4) };
+    moving[0].res_name = "ALA";
+    moving[1].res_name = "VAL";
+    moving[2].res_name = "SER";
+    moving[3].res_name = "LEU";
+    var result = try matchSequence(allocator, &fixed, &moving, .uniform);
+    defer result.deinit();
+    try std.testing.expectEqual(@as(usize, 3), result.pairs.len);
+    try std.testing.expectEqual(@as(usize, 1), result.unmatched_fixed);
+    try std.testing.expectEqual(@as(usize, 1), result.unmatched_moving);
+    try std.testing.expectEqual(@as(usize, 0), result.pairs[0].fixed);
+    try std.testing.expectEqual(@as(usize, 2), result.pairs[1].fixed);
+    try std.testing.expectEqual(@as(usize, 2), result.pairs[1].moving);
+}
+
+test "sequence mode rejects implicit multi-chain concatenation" {
+    const allocator = std.testing.allocator;
+    var fixed = [_]pdb.Atom{ testAtom("CA", 1, ' ', 1, 1), testAtom("CA", 2, ' ', 1, 2), testAtom("CA", 3, ' ', 1, 3) };
+    fixed[2].chain = "B";
+    const moving = [_]pdb.Atom{ testAtom("CA", 11, ' ', 1, 1), testAtom("CA", 12, ' ', 1, 2), testAtom("CA", 13, ' ', 1, 3) };
+    try std.testing.expectError(error.SequenceMatchRequiresSingleChain, matchSequence(allocator, &fixed, &moving, .uniform));
+}
+
+test "sequence mode resolves repeated-residue ties deterministically" {
+    const allocator = std.testing.allocator;
+    var fixed = [_]pdb.Atom{ testAtom("CA", 1, ' ', 1, 1), testAtom("CA", 2, ' ', 1, 2), testAtom("CA", 3, ' ', 1, 3), testAtom("CA", 4, ' ', 1, 4) };
+    fixed[0].res_name = "ALA";
+    fixed[1].res_name = "ALA";
+    fixed[2].res_name = "GLY";
+    fixed[3].res_name = "SER";
+    var moving = [_]pdb.Atom{ testAtom("CA", 11, ' ', 1, 1), testAtom("CA", 12, ' ', 1, 3), testAtom("CA", 13, ' ', 1, 4) };
+    moving[0].res_name = "ALA";
+    moving[1].res_name = "GLY";
+    moving[2].res_name = "SER";
+    var result = try matchSequence(allocator, &fixed, &moving, .uniform);
+    defer result.deinit();
+    try std.testing.expectEqual(@as(usize, 1), result.pairs[0].fixed);
 }
 
 test "explicit pairs support different identifiers and reject reuse" {

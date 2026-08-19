@@ -23,12 +23,12 @@ fn usage(writer: *std.Io.Writer) !void {
         \\Usage: zalign [OPTIONS] REFERENCE.{pdb,cif} MOBILE.{pdb,cif}
         \\
         \\Protein structure alignment, superposition, and RMSD scoring.
-        \\Fit MOBILE onto REFERENCE using author chain/residue/insertion/atom-name keys.
+        \\Fit MOBILE onto REFERENCE using explicit, identity, order, or sequence correspondence.
         \\
         \\Options:
         \\  --select ca|backbone|heavy|all  Fit atom selection (default: ca)
         \\  --missing strict|skip          Unmatched-key policy (default: strict)
-        \\  --match identity|order         Correspondence mode (default: identity)
+        \\  --match identity|order|sequence Correspondence mode (default: identity)
         \\  --pairs FILE                   Explicit 8-column atom pair list
         \\  --weight uniform|occupancy|mass Weighting (default: uniform)
         \\  --allow-reflection             Permit an improper transform (det=-1)
@@ -88,6 +88,7 @@ fn parseArgs(args: []const []const u8) !?Config {
     if (n != 2) return error.MissingArguments;
     if (dummy.fixed_chain != null or dummy.moving_chain != null) correspondence_option_seen = true;
     if (dummy.pairs_path != null and correspondence_option_seen) return error.PairsOptionConflict;
+    if (dummy.match_mode == .sequence and dummy.selection != .ca) return error.SequenceMatchRequiresCaSelection;
     dummy.fixed_path = paths[0].?;
     dummy.moving_path = paths[1].?;
     return dummy;
@@ -154,12 +155,13 @@ pub fn main(init: std.process.Init) !void {
     var alignment_result = (if (explicit_pairs) |pairs| z.alignment.matchExplicit(allocator, fixed_atoms, moving_atoms, pairs.pairs, config.weight) else switch (config.match_mode) {
         .identity => z.alignment.match(allocator, fixed_atoms, moving_atoms, config.selection, .skip, config.weight),
         .order => z.alignment.matchOrder(allocator, fixed_atoms, moving_atoms, config.selection, config.weight),
+        .sequence => z.alignment.matchSequence(allocator, fixed_atoms, moving_atoms, config.weight),
     }) catch |err| {
         std.debug.print("zalign: alignment: {s}\n", .{@errorName(err)});
         std.process.exit(1);
     };
     defer alignment_result.deinit();
-    if (config.pairs_path == null and config.match_mode == .identity and config.missing == .strict and (alignment_result.unmatched_fixed != 0 or alignment_result.unmatched_moving != 0)) {
+    if (config.pairs_path == null and config.match_mode != .order and config.missing == .strict and (alignment_result.unmatched_fixed != 0 or alignment_result.unmatched_moving != 0)) {
         std.debug.print("zalign: alignment: UnmatchedAtoms (reference {d}, mobile {d}); use --missing skip to fit the intersection\n", .{ alignment_result.unmatched_fixed, alignment_result.unmatched_moving });
         std.process.exit(1);
     }
@@ -219,6 +221,12 @@ test "CLI defaults and explicit correspondence options" {
     try std.testing.expectEqual(z.alignment.MatchMode.order, b.match_mode);
     try std.testing.expectEqualStrings("A", b.fixed_chain.?);
     try std.testing.expectEqualStrings("B", b.moving_chain.?);
+
+    const sequence = [_][]const u8{ "zalign", "--match", "sequence", "--missing", "skip", "r.cif", "m.cif" };
+    const s = (try parseArgs(&sequence)).?;
+    try std.testing.expectEqual(z.alignment.MatchMode.sequence, s.match_mode);
+    const non_ca_sequence = [_][]const u8{ "zalign", "--match", "sequence", "--select", "backbone", "r.cif", "m.cif" };
+    try std.testing.expectError(error.SequenceMatchRequiresCaSelection, parseArgs(&non_ca_sequence));
 
     const pair_args = [_][]const u8{ "zalign", "--pairs", "atoms.tsv", "r.pdb", "m.pdb" };
     const c = (try parseArgs(&pair_args)).?;
