@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-08-19
+
 ### Added
 
 - Numerical geometry-rank diagnostics for the reference, mobile, and
@@ -47,5 +49,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Optional reflection and transformed PDB/mmCIF coordinate output.
 - Human-readable and JSON result formats.
 
-[Unreleased]: https://github.com/N283T/zalign/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/N283T/zalign/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/N283T/zalign/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/N283T/zalign/tree/v0.1.0
