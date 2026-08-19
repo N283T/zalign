@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standard protein CA TM-score fitting via `--fit tm`, including reference-
   length normalization, official multistart fragment/subset search behavior,
   TM-optimal transforms, and reproducible USalign oracle validation.
+- Optimized protein Cα GDT-TS and GDT-HA evaluation via `--report gdt`, with
+  independent cutoff maxima over the official TMscore candidate search,
+  reference-length normalization, and a pinned official TMscore oracle.
+- Superposition-independent, directional lDDT-Cα via `--report lddt-ca`, with
+  standard 15 Å contacts and 0.5/1/2/4 Å tolerances, explicit missing-contact
+  semantics, and pinned OpenStructure 2.11.1 oracle validation.
 
 ### Changed
 

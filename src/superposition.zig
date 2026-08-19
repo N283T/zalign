@@ -38,6 +38,11 @@ pub const TmSuperposition = struct {
     normalization_length: usize,
 };
 
+pub const GdtScores = struct {
+    ts: scoring.Gdt,
+    ha: scoring.Gdt,
+};
+
 pub const SuperpositionError = scoring.ScoreError || error{TooFewPoints};
 pub const FitError = SuperpositionError;
 
@@ -157,6 +162,87 @@ pub fn superposeTm(allocator: std.mem.Allocator, fixed: []const Vec3, moving: []
     result_transform.translation = best_transform.translation;
     result_transform.rmsd = try scoring.weightedRmsd(fixed, moving, null, best_transform.rotation, best_transform.translation);
     return .{ .transform = result_transform, .score = best_score, .d0 = d0, .normalization_length = normalization_length };
+}
+
+fn distanceSubset(fixed: []const Vec3, moving: []const Vec3, transform: Transform, cutoff: f64, indices: []usize) usize {
+    var count: usize = 0;
+    for (fixed, moving, 0..) |a, b, i| {
+        const transformed = transform.apply(b);
+        var distance2: f64 = 0;
+        for (0..3) |k| {
+            const delta = transformed[k] - a[k];
+            distance2 += delta * delta;
+        }
+        if (distance2 < cutoff * cutoff) {
+            indices[count] = i;
+            count += 1;
+        }
+    }
+    return count;
+}
+
+fn observeGdt(fixed: []const Vec3, moving: []const Vec3, transform: Transform, maxima: *[5]usize, scratch: []usize) void {
+    const cutoffs = [5]f64{ 0.5, 1, 2, 4, 8 };
+    for (cutoffs, 0..) |cutoff, i| maxima[i] = @max(maxima[i], distanceSubset(fixed, moving, transform, cutoff, scratch));
+}
+
+/// Accumulates each standard GDT cutoff independently over the common candidate
+/// transform search used by official TMscore. The returned GDT-TS and GDT-HA
+/// are evaluations, not the transform objective used by the CLI, and there is
+/// no single "GDT transform". The deterministic search is not a global proof.
+pub fn optimizeGdt(allocator: std.mem.Allocator, fixed: []const Vec3, moving: []const Vec3, normalization_length: usize) !GdtScores {
+    if (fixed.len != moving.len) return error.LengthMismatch;
+    if (fixed.len < 3) return error.TooFewPoints;
+    if (normalization_length == 0 or normalization_length < fixed.len) return error.InvalidNormalizationLength;
+    const d0 = try scoring.proteinTmD0(normalization_length);
+    const d0_search = std.math.clamp(d0, 4.5, 8.0);
+    const indices = try allocator.alloc(usize, fixed.len);
+    defer allocator.free(indices);
+    const previous = try allocator.alloc(usize, fixed.len);
+    defer allocator.free(previous);
+    const subset_fixed = try allocator.alloc(Vec3, fixed.len);
+    defer allocator.free(subset_fixed);
+    const subset_moving = try allocator.alloc(Vec3, fixed.len);
+    defer allocator.free(subset_moving);
+    var maxima = [5]usize{ 0, 0, 0, 0, 0 };
+    var lengths: [6]usize = undefined;
+    const length_count = tmFragmentLengths(fixed.len, &lengths);
+    for (lengths[0..length_count]) |fragment_length| {
+        for (0..fixed.len - fragment_length + 1) |start| {
+            var candidate = try superpose(fixed[start .. start + fragment_length], moving[start .. start + fragment_length], null, false);
+            observeGdt(fixed, moving, candidate, &maxima, indices);
+            var selected = try tmSelect(fixed, moving, candidate, d0_search - 1.0, indices, normalization_length);
+            for (0..20) |_| {
+                if (selected.count < 3) break;
+                const old_count = selected.count;
+                @memcpy(previous[0..old_count], indices[0..old_count]);
+                for (indices[0..old_count], 0..) |source, destination| {
+                    subset_fixed[destination] = fixed[source];
+                    subset_moving[destination] = moving[source];
+                }
+                candidate = try superpose(subset_fixed[0..old_count], subset_moving[0..old_count], null, false);
+                observeGdt(fixed, moving, candidate, &maxima, indices);
+                selected = try tmSelect(fixed, moving, candidate, d0_search + 1.0, indices, normalization_length);
+                if (selected.count == old_count and std.mem.eql(usize, indices[0..selected.count], previous[0..old_count])) break;
+            }
+        }
+    }
+    var result = GdtScores{
+        .ts = .{ .fractions = undefined, .score = 0, .normalization_length = normalization_length },
+        .ha = .{ .fractions = undefined, .score = 0, .normalization_length = normalization_length },
+    };
+    const denominator = @as(f64, @floatFromInt(normalization_length));
+    const ts_indices = [4]usize{ 1, 2, 3, 4 };
+    const ha_indices = [4]usize{ 0, 1, 2, 3 };
+    for (ts_indices, 0..) |source, i| {
+        result.ts.fractions[i] = @as(f64, @floatFromInt(maxima[source])) / denominator;
+        result.ts.score += result.ts.fractions[i] / 4.0;
+    }
+    for (ha_indices, 0..) |source, i| {
+        result.ha.fractions[i] = @as(f64, @floatFromInt(maxima[source])) / denominator;
+        result.ha.score += result.ha.fractions[i] / 4.0;
+    }
+    return result;
 }
 
 fn properFit(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, reflect_x: bool) SuperpositionError!Transform {
@@ -439,4 +525,44 @@ test "TM-score search is not merely scoring the all-pair RMSD fit" {
     const rmsd_fit = try superpose(&fixed, &moving, null, false);
     const rmsd_fit_tm = try scoring.tmScore(&fixed, &moving, rmsd_fit.rotation, rmsd_fit.translation, fixed.len);
     try std.testing.expect(got.score > rmsd_fit_tm.score + 0.1);
+}
+
+test "GDT search optimizes cutoffs independently and normalizes by reference" {
+    const allocator = std.testing.allocator;
+    const fixed = [_]Vec3{
+        .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ 1, 1, 0 },
+        .{ 1, 0, 1 }, .{ 0, 1, 1 }, .{ 2, 1, 0 }, .{ 1, 2, 1 }, .{ 2, 0, 2 },
+        .{ 2, 2, 2 },
+    };
+    var moving = fixed;
+    moving[10][0] += 50;
+    const got = try optimizeGdt(allocator, &fixed, &moving, 12);
+    // Ten inliers pass every independently optimized cutoff; the unmatched
+    // twelfth reference residue and the outlier each contribute zero.
+    for (got.ts.fractions) |fraction| try std.testing.expectApproxEqAbs(@as(f64, 10.0 / 12.0), fraction, 1e-12);
+    for (got.ha.fractions) |fraction| try std.testing.expectApproxEqAbs(@as(f64, 10.0 / 12.0), fraction, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 10.0 / 12.0), got.ts.score, 1e-12);
+}
+
+test "GDT search handles the shortest and degenerate correspondence" {
+    const allocator = std.testing.allocator;
+    const fixed = [_]Vec3{ .{ 4, -2, 1 }, .{ 4, -2, 1 }, .{ 4, -2, 1 } };
+    const moving = [_]Vec3{ .{ 0, 0, 0 }, .{ 0, 0, 0 }, .{ 0, 0, 0 } };
+    const got = try optimizeGdt(allocator, &fixed, &moving, 3);
+    try std.testing.expectEqual(@as(f64, 1), got.ts.score);
+    try std.testing.expectEqual(@as(f64, 1), got.ha.score);
+}
+
+test "GDT cutoff maxima need not share one transform" {
+    const allocator = std.testing.allocator;
+    const fixed = [_]Vec3{
+        .{ 0, 0, 0 }, .{ 2, 0, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 2 },
+        .{ 5, 1, 1 }, .{ 7, 1, 1 }, .{ 5, 3, 1 }, .{ 5, 1, 3 },
+    };
+    var moving = fixed;
+    for (moving[4..]) |*point| point[0] += 10;
+    const got = try optimizeGdt(allocator, &fixed, &moving, fixed.len);
+    try std.testing.expectEqual([4]f64{ 0.5, 0.5, 0.5, 1.0 }, got.ts.fractions);
+    try std.testing.expectEqual(@as(f64, 0.625), got.ts.score);
+    try std.testing.expectEqual(@as(f64, 0.5), got.ha.score);
 }

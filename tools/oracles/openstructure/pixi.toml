@@ -1,0 +1,11 @@
+[workspace]
+authors = ["N283T <w255508b@yokohama-cu.ac.jp>"]
+channels = ["conda-forge", "bioconda"]
+name = "zalign-openstructure-oracle"
+platforms = ["osx-arm64", "linux-64", "osx-64"]
+version = "0.1.0"
+
+[tasks]
+
+[dependencies]
+openstructure = "2.11.1.*"

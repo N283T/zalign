@@ -72,6 +72,13 @@ fn uniqueSelected(allocator: std.mem.Allocator, atoms: []const pdb.Atom, selecti
     }
     return out.toOwnedSlice(allocator);
 }
+
+/// Returns file-ordered, alternate-location-collapsed atom indices for a
+/// selection. This is useful to construct reference-normalized scoring domains
+/// without duplicating the correspondence layer's selection semantics.
+pub fn selectedAtomIndices(allocator: std.mem.Allocator, atoms: []const pdb.Atom, selection: Selection) ![]usize {
+    return uniqueSelected(allocator, atoms, selection);
+}
 fn atomicMass(e: []const u8) ?f64 {
     if (std.ascii.eqlIgnoreCase(e, "H")) return 1.008;
     if (std.ascii.eqlIgnoreCase(e, "C")) return 12.011;

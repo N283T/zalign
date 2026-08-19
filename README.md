@@ -36,6 +36,12 @@ zalign --select heavy --weight occupancy --json reference.pdb mobile.pdb
 # Standard protein CA TM-score fit, normalized by reference-chain length
 zalign --fit tm --ref-chain A --mobile-chain B reference.cif mobile.cif
 
+# Keep the RMSD transform, but also evaluate optimized GDT and lDDT-Cα
+zalign --report all --missing skip reference.cif mobile.cif
+
+# Machine-readable GDT only; --report is repeatable
+zalign --report gdt --json reference.pdb mobile.pdb
+
 # Compare both proper and improper orthogonal fits
 zalign --allow-reflection reference.pdb mirror_image.pdb
 
@@ -69,15 +75,16 @@ One CLI and repository own the complete structure-alignment workflow, while
 the implementation keeps three independently testable layers:
 
 1. `alignment`: residue/atom selection and correspondence
-2. `superposition`: rotation, translation, reflection policy, and transformed
-   coordinates
-3. `scoring`: metrics and metric-specific transform optimization
+2. `superposition`: rotation, translation, reflection policy, metric-specific
+   transform searches, and transformed coordinates
+3. `scoring`: pure fixed-coordinate/transform metric evaluation
 
-Weighted RMSD and standard protein TM-score are implemented. Pure score
-evaluation lives in the independent `scoring` module; least-squares and
-TM-score transform searches live in `superposition`. Future GDT and lDDT
-implementations belong in the same CLI and repository rather than in separate
-tools.
+Weighted RMSD, standard protein TM-score, optimized GDT-TS/GDT-HA, and
+lDDT-Cα are implemented. Pure score evaluation lives in the independent
+`scoring` module; least-squares and metric-specific transform searches live in
+`superposition`. `--fit rmsd|tm` alone chooses the transform used for RMSD and
+`--output`; `--report gdt|lddt-ca|all` adds evaluations without changing that
+transform objective. This distinction is also explicit in JSON.
 
 ## Scientific definitions
 
@@ -159,6 +166,72 @@ weights, multi-chain domains, CA-named `HETATM` records, and `--pairs` rather
 than silently labeling a nonstandard variant as TM-score. Identity, order, and
 sequence-derived correspondence modes are supported. Use chain filters when
 the input contains multiple protein chains.
+
+### GDT-TS and GDT-HA
+
+`--report gdt` evaluates protein Cα GDT for the established fixed
+correspondence. It does **not** count distances under the RMSD- or TM-score-
+selected output transform. For each candidate transform in the official
+TMscore contiguous-fragment/distance-subset search, zalign independently keeps
+the largest count at 0.5, 1, 2, 4, and 8 Å. Thus the five maxima can come from
+different transforms; there is no single GDT transform. The reported scores
+are
+
+```text
+GDT-TS = (P1 + P2 + P4 + P8) / 4
+GDT-HA = (P0.5 + P1 + P2 + P4) / 4
+```
+
+where each `Pd` is the maximum matched Cα count divided by the full selected
+reference-chain Cα length. Unmatched reference residues remain in that
+denominator and contribute zero, so the score is directional. The proper,
+uniform search is the official deterministic heuristic, not a proof of the
+mathematical global maximum.
+
+Definitions and implementation behavior were checked against the
+[CASP GDT description](https://predictioncenter.org/casp16/doc/help.html#GDT_TS),
+the [original LGA/GDT paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC168977/),
+and official [TMscore.cpp](https://zhanggroup.org/TM-score/TMscore.cpp).
+
+There is a historical boundary discrepancy: CASP/LGA descriptions and old
+TMscore Fortran use `distance <= cutoff`, while current official
+`TMscore.cpp` prints and implements `distance < cutoff`. zalign deliberately
+uses the current C++ strict convention for reproducible oracle agreement. This
+only differs for an exactly-on-cutoff synthetic case. The public
+`scoring.gdtAtTransform` primitive is explicitly a fixed-transform evaluator;
+it is not presented as formal optimized GDT.
+
+The initial CLI report requires CA selection, one protein `ATOM` chain per
+filtered input, and correspondence produced by identity, order, or sequence
+mode. Explicit atom-pair files are rejected. Fit weights and reflection policy
+can affect an RMSD output transform but never the independently searched,
+unweighted proper GDT evaluation.
+
+### lDDT-Cα
+
+`--report lddt-ca` evaluates a deliberately named Cα-only lDDT variant. It is
+superposition-independent: no rotation or translation participates. From the
+full selected reference Cα domain, every unordered pair at reference distance
+strictly below the standard 15 Å inclusion radius is eligible. The score is
+the mean fraction whose model/reference distance difference passes 0.5, 1, 2,
+and 4 Å. Following OpenStructure 2.11.1's official scorer, tolerance boundaries
+are inclusive (`difference <= cutoff`). The standard sequence separation is
+zero: distinct residues, including adjacent residues, are retained. The pure
+API exposes a sequence-position exclusion for focused testing, while the CLI
+fixes the standard value until richer residue metadata is needed.
+
+The reference contact set is the denominator. If a corresponding mobile Cα is
+missing, every reference contact involving it stays in the denominator and
+contributes zero at all four thresholds; extra mobile atoms are ignored.
+Consequently lDDT-Cα is directional. It is not all-atom lDDT: it has no side-
+chain contacts or symmetry handling, compound-library expected atoms, or
+stereochemical clash/bond/angle checks. JSON therefore uses the unambiguous
+`lddt_ca` name and reports cutoff fractions, reference-pair count, radius, and
+sequence separation.
+
+The CA restriction and contact semantics follow the
+[original lDDT paper](https://pmc.ncbi.nlm.nih.gov/articles/PMC3799472/) and
+[OpenStructure lDDT documentation](https://openstructure.org/docs/2.11/mol/alg/lddt/).
 
 ### Atom correspondence
 
@@ -276,8 +349,13 @@ across renumbering and a residue replacement, multi-chain rejection, and a
 weighted noisy fixture whose transform and RMSD were independently generated
 with NumPy SVD. TM-score tests cover the `d0` boundary, reference-length
 normalization, exact rigid transforms, and a 10-inlier/1-outlier case that
-distinguishes TM optimization from evaluating an RMSD fit. Local development
-smoke tests use clean AlphaFold DB structures under `/Users/nagaet/pdb` and
+distinguishes TM optimization from evaluating an RMSD fit. GDT tests separate
+the fixed-transform primitive from cutoff-wise maxima and cover strict
+boundaries, reference normalization, outliers, and short fits. lDDT-Cα tests
+cover rigid-transform independence, missing-contact zero contributions,
+sequence-neighbor exclusion, inclusive tolerance boundaries, strict radius
+boundaries, and no-contact errors. Local development smoke tests use clean
+AlphaFold DB structures under `/Users/nagaet/pdb` and
 experimental structures for alternate locations, insertion codes, and
 multiple models. PyMOL 3.1 `pair_fit` is the external RMSD oracle.
 
@@ -290,6 +368,18 @@ The validation inputs must be compatible clean single-chain protein structures
 whose CA residues correspond by index and by zalign's match mode. For 1D3Z
 model 1 fitted onto 1UBQ, both contain 76 CA atoms; zalign reports
 `0.974698778` and USalign prints `0.97470`.
+
+`tools/validate-gdt-oracle.sh REFERENCE MOBILE` checksum-verifies and builds
+official `TMscore.cpp` in a temporary directory (SHA-256
+`02d24a35857b1076a432e97c4d63cad7993ac2cc6585a1b85a7c33031c84f8b1`).
+For 1D3Z against 1UBQ it confirms GDT-TS `0.986842105` versus `0.9868`,
+GDT-HA `0.934210526` versus `0.9342`, and all five cutoff fractions.
+
+`tools/validate-lddt-ca-oracle.sh REFERENCE MOBILE` creates a temporary pixi
+environment from the committed lock file for OpenStructure 2.11.1, converts
+inputs to temporary PDB without modifying source data, and compares exact
+conserved/checked counts. For the same structures both implementations give
+`5561 / 5664 = 0.981814972`; there are 1,416 eligible reference Cα pairs.
 
 `/Users/nagaet/pdb` is read-only validation input. No source dataset is copied
 or modified by the tool or tests.
@@ -312,6 +402,8 @@ Implemented now:
 - independently testable alignment, superposition, and scoring modules
 - standard reference-normalized protein CA TM-score evaluation and transform
   optimization
+- optimized, reference-normalized protein Cα GDT-TS/GDT-HA evaluation
+- superposition-independent, directional lDDT-Cα evaluation
 - text/JSON transform reporting and transformed PDB/mmCIF output
 
 Deliberately deferred:
@@ -319,7 +411,7 @@ Deliberately deferred:
 - metadata-preserving mmCIF transformed output
 - substitution-matrix sequence alignment, automatic chain assignment,
   symmetry/assembly expansion
-- GDT, lDDT, and additional structural scores
+- all-atom lDDT and additional structural scores
 - trajectories, batches, iterative outlier rejection, and custom weights
 
 These are explicit boundaries, not implied behaviors. The core API already
