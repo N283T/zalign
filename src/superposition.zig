@@ -31,6 +31,13 @@ pub const Transform = struct {
     }
 };
 
+pub const TmSuperposition = struct {
+    transform: Transform,
+    score: f64,
+    d0: f64,
+    normalization_length: usize,
+};
+
 pub const SuperpositionError = scoring.ScoreError || error{TooFewPoints};
 pub const FitError = SuperpositionError;
 
@@ -47,6 +54,109 @@ pub fn superpose(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f6
         if (reflected.rmsd + tie_tolerance < best.rmsd) best = reflected;
     }
     return best;
+}
+
+fn tmFragmentLengths(pair_count: usize, out: *[6]usize) usize {
+    const minimum = @min(pair_count, 4);
+    var count: usize = 0;
+    for (0..5) |i| {
+        count += 1;
+        out[i] = pair_count / (@as(usize, 1) << @intCast(i));
+        if (out[i] <= minimum) {
+            out[i] = minimum;
+            return count;
+        }
+    }
+    out[5] = minimum;
+    return 6;
+}
+
+fn tmSelect(fixed: []const Vec3, moving: []const Vec3, transform: Transform, cutoff: f64, indices: []usize, normalization_length: usize) !struct { count: usize, score: f64 } {
+    var threshold = cutoff;
+    var increment: usize = 0;
+    while (true) {
+        const cutoff2 = threshold * threshold;
+        var count: usize = 0;
+        for (fixed, moving, 0..) |a, b, i| {
+            const transformed = transform.apply(b);
+            var distance2: f64 = 0;
+            for (0..3) |k| {
+                const delta = transformed[k] - a[k];
+                distance2 += delta * delta;
+            }
+            if (distance2 < cutoff2) {
+                indices[count] = i;
+                count += 1;
+            }
+        }
+        if (count >= 3 or fixed.len <= 3) {
+            const score = try scoring.tmScore(fixed, moving, transform.rotation, transform.translation, normalization_length);
+            return .{ .count = count, .score = score.score };
+        }
+        increment += 1;
+        threshold = cutoff + 0.5 * @as(f64, @floatFromInt(increment));
+    }
+}
+
+/// Optimizes the standard protein TM-score for a fixed, ordered CA
+/// correspondence using the deterministic multi-fragment search in the
+/// official TMscore/US-align implementations. The search is a heuristic, not a
+/// mathematical guarantee of the global maximum. Only uniform proper fits are
+/// used. `normalization_length` is the full reference-domain CA count.
+pub fn superposeTm(allocator: std.mem.Allocator, fixed: []const Vec3, moving: []const Vec3, normalization_length: usize) !TmSuperposition {
+    if (fixed.len != moving.len) return error.LengthMismatch;
+    if (fixed.len < 3) return error.TooFewPoints;
+    if (normalization_length < fixed.len or normalization_length == 0) return error.InvalidNormalizationLength;
+    const d0 = try scoring.proteinTmD0(normalization_length);
+    const d0_search = std.math.clamp(d0, 4.5, 8.0);
+
+    const indices = try allocator.alloc(usize, fixed.len);
+    defer allocator.free(indices);
+    const previous_indices = try allocator.alloc(usize, fixed.len);
+    defer allocator.free(previous_indices);
+    const subset_fixed = try allocator.alloc(Vec3, fixed.len);
+    defer allocator.free(subset_fixed);
+    const subset_moving = try allocator.alloc(Vec3, moving.len);
+    defer allocator.free(subset_moving);
+
+    var best_score: f64 = -1;
+    var best_transform: Transform = undefined;
+    var lengths: [6]usize = undefined;
+    const length_count = tmFragmentLengths(fixed.len, &lengths);
+    for (lengths[0..length_count]) |fragment_length| {
+        for (0..fixed.len - fragment_length + 1) |start| {
+            var candidate = try superpose(fixed[start .. start + fragment_length], moving[start .. start + fragment_length], null, false);
+            var selected = try tmSelect(fixed, moving, candidate, d0_search - 1.0, indices, normalization_length);
+            if (selected.score > best_score) {
+                best_score = selected.score;
+                best_transform = candidate;
+            }
+
+            for (0..20) |_| {
+                if (selected.count < 3) break;
+                const old_count = selected.count;
+                @memcpy(previous_indices[0..old_count], indices[0..old_count]);
+                for (indices[0..old_count], 0..) |source, destination| {
+                    subset_fixed[destination] = fixed[source];
+                    subset_moving[destination] = moving[source];
+                }
+                candidate = try superpose(subset_fixed[0..old_count], subset_moving[0..old_count], null, false);
+                selected = try tmSelect(fixed, moving, candidate, d0_search + 1.0, indices, normalization_length);
+                if (selected.score > best_score) {
+                    best_score = selected.score;
+                    best_transform = candidate;
+                }
+                if (selected.count == old_count and std.mem.eql(usize, indices[0..selected.count], previous_indices[0..old_count])) break;
+            }
+        }
+    }
+
+    // Geometry ranks describe the full correspondence, not the winning seed.
+    var result_transform = try superpose(fixed, moving, null, false);
+    result_transform.rotation = best_transform.rotation;
+    result_transform.translation = best_transform.translation;
+    result_transform.rmsd = try scoring.weightedRmsd(fixed, moving, null, best_transform.rotation, best_transform.translation);
+    return .{ .transform = result_transform, .score = best_score, .d0 = d0, .normalization_length = normalization_length };
 }
 
 fn properFit(fixed: []const Vec3, moving: []const Vec3, weights: ?[]const f64, reflect_x: bool) SuperpositionError!Transform {
@@ -295,4 +405,38 @@ test "configuration and covariance ranks diagnose planar and collinear fits" {
     try std.testing.expectEqual(@as(u2, 1), l.covariance_rank);
     try std.testing.expect(!l.rotationUnique(false));
     try std.testing.expectApproxEqAbs(@as(f64, 0), l.rmsd, 1e-12);
+}
+
+test "TM-score search recovers rigid transform" {
+    const allocator = std.testing.allocator;
+    const moving = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 2, 0 }, .{ 0, 0, 3 }, .{ 1, 2, 3 } };
+    const fixed = [_]Vec3{ .{ 3, -2, 5 }, .{ 3, -1, 5 }, .{ 1, -2, 5 }, .{ 3, -2, 8 }, .{ 1, -1, 8 } };
+    const got = try superposeTm(allocator, &fixed, &moving, fixed.len);
+    try std.testing.expectApproxEqAbs(@as(f64, 1), got.score, 1e-12);
+    try std.testing.expectApproxEqAbs(@as(f64, 0), got.transform.rmsd, 1e-12);
+}
+
+test "TM-score search accepts the minimum three pairs" {
+    const allocator = std.testing.allocator;
+    const moving = [_]Vec3{ .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 } };
+    const fixed = [_]Vec3{ .{ 2, 3, 4 }, .{ 2, 4, 4 }, .{ 1, 3, 4 } };
+    const got = try superposeTm(allocator, &fixed, &moving, fixed.len);
+    try std.testing.expectApproxEqAbs(@as(f64, 1), got.score, 1e-12);
+}
+
+test "TM-score search is not merely scoring the all-pair RMSD fit" {
+    const allocator = std.testing.allocator;
+    const fixed = [_]Vec3{
+        .{ 0, 0, 0 }, .{ 1, 0, 0 }, .{ 0, 1, 0 }, .{ 0, 0, 1 }, .{ 1, 1, 0 },
+        .{ 1, 0, 1 }, .{ 0, 1, 1 }, .{ 2, 1, 0 }, .{ 1, 2, 1 }, .{ 2, 0, 2 },
+        .{ 2, 2, 2 },
+    };
+    var moving = fixed;
+    moving[10][0] += 50;
+    const got = try superposeTm(allocator, &fixed, &moving, fixed.len);
+    const expected = (10.0 + 1.0 / (1.0 + 100.0 * 100.0)) / 11.0;
+    try std.testing.expectApproxEqAbs(expected, got.score, 1e-10);
+    const rmsd_fit = try superpose(&fixed, &moving, null, false);
+    const rmsd_fit_tm = try scoring.tmScore(&fixed, &moving, rmsd_fit.rotation, rmsd_fit.translation, fixed.len);
+    try std.testing.expect(got.score > rmsd_fit_tm.score + 0.1);
 }

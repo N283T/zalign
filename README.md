@@ -5,10 +5,10 @@ written in Zig. It is a standalone CLI and library, and an independent member
 of the ZBioKit family. Here, **alignment means structural correspondence and
 geometric alignment**, not a sequence-alignment-only tool.
 
-The MVP deliberately keeps the proven workflow small: establish explicit atom
-correspondence, fit one PDB or mmCIF model onto another, report RMSD and the
-transform, and optionally write all transformed mobile atoms as PDB or
-coordinate-only mmCIF. Plain and gzip-compressed inputs are accepted.
+The implementation establishes explicit atom correspondence, fits one PDB or
+mmCIF model onto another using either RMSD or TM-score as the objective,
+reports the score and transform, and can write all transformed mobile atoms as
+PDB or coordinate-only mmCIF. Plain and gzip-compressed inputs are accepted.
 
 ## Build
 
@@ -32,6 +32,9 @@ zalign --select backbone --missing skip \
 
 # Occupancy-weighted fit with stable machine-readable output
 zalign --select heavy --weight occupancy --json reference.pdb mobile.pdb
+
+# Standard protein CA TM-score fit, normalized by reference-chain length
+zalign --fit tm --ref-chain A --mobile-chain B reference.cif mobile.cif
 
 # Compare both proper and improper orthogonal fits
 zalign --allow-reflection reference.pdb mirror_image.pdb
@@ -68,13 +71,13 @@ the implementation keeps three independently testable layers:
 1. `alignment`: residue/atom selection and correspondence
 2. `superposition`: rotation, translation, reflection policy, and transformed
    coordinates
-3. `scoring`: metrics computed from an alignment and transform
+3. `scoring`: metrics and metric-specific transform optimization
 
-RMSD is the first scoring metric and is currently returned with the
-superposition result for CLI compatibility. The actual weighted RMSD
-calculation lives in the independent `scoring` module. Future TM-score, GDT,
-and lDDT implementations belong in the same CLI and repository rather than in
-separate tools. They are not claimed as implemented yet.
+Weighted RMSD and standard protein TM-score are implemented. Pure score
+evaluation lives in the independent `scoring` module; least-squares and
+TM-score transform searches live in `superposition`. Future GDT and lDDT
+implementations belong in the same CLI and repository rather than in separate
+tools.
 
 ## Scientific definitions
 
@@ -111,6 +114,51 @@ By default `det(R) = +1`: mirror images cannot fit exactly. With
 `--allow-reflection`, the program evaluates the best proper and best improper
 orthogonal transforms and returns the lower-RMSD result. A tie remains proper.
 The flag permits reflection; it does not force it.
+
+### TM-score
+
+`--fit tm` selects the standard, unweighted protein CA TM-score objective for a
+fixed correspondence. For matched reference coordinates `y_i`, mobile
+coordinates `x_i`, and the full selected reference-chain CA length `L_ref`,
+zalign searches for a proper rigid transform maximizing
+
+```text
+TM-score = (1 / L_ref) sum_i 1 / (1 + (d_i / d0)^2)
+d_i      = ||R x_i + t - y_i||
+```
+
+For proteins, the length scale in ångströms is
+
+```text
+d0 = 0.5                                      when L_ref <= 21
+d0 = max(0.5, 1.24 cbrt(L_ref - 15) - 1.8)  otherwise
+```
+
+The score is directional: `REFERENCE MOBILE` normalizes by the selected
+reference length. Matched pairs appear in the sum; unmatched reference
+residues remain in the denominator and therefore contribute zero. The
+reported `rmsd_angstrom` is the all-pair RMSD under the **TM-score-optimal**
+transform, not the minimum-RMSD value. Rotation, translation, and `--output`
+likewise use the TM-score transform.
+
+TM-score is not obtained by merely evaluating the RMSD-optimal transform.
+Following the final fixed-correspondence search in the official
+[TMscore.cpp](https://zhanggroup.org/TM-score/TMscore.cpp) and
+[USalign.cpp](https://zhanggroup.org/US-align/bin/module/USalign.cpp), zalign
+uses deterministic multistart proper fits from every contiguous fragment at up
+to six lengths (`N`, `floor(N/2)`, ..., `4`). Each seed is expanded by distance
+subset refits for at most 20 iterations. The search cutoff uses
+`clamp(d0, 4.5, 8.0)`; the final score always sums every matched pair. This is
+the established deterministic heuristic, not a claim of a mathematically
+guaranteed global maximum.
+
+The initial standard implementation intentionally requires `--select ca`,
+`--weight uniform`, a proper rotation, one author chain per filtered input,
+and protein `ATOM` CA records. It rejects `--allow-reflection`, nonuniform
+weights, multi-chain domains, CA-named `HETATM` records, and `--pairs` rather
+than silently labeling a nonstandard variant as TM-score. Identity, order, and
+sequence-derived correspondence modes are supported. Use chain filters when
+the input contains multiple protein chains.
 
 ### Atom correspondence
 
@@ -226,11 +274,22 @@ The test suite includes exact rotation/translation, a mirrored tetrahedron,
 strict/skip correspondence, altloc selection, sequence-derived correspondence
 across renumbering and a residue replacement, multi-chain rejection, and a
 weighted noisy fixture whose transform and RMSD were independently generated
-with NumPy SVD. Local development smoke tests use clean AlphaFold DB structures
-under `/Users/nagaet/pdb` and experimental structures for alternate locations,
-insertion codes, and multiple models. PyMOL 3.1 `pair_fit` is the external
-oracle for explicit, unweighted proper fits; `align` is not used because it
-adds sequence alignment and outlier rejection.
+with NumPy SVD. TM-score tests cover the `d0` boundary, reference-length
+normalization, exact rigid transforms, and a 10-inlier/1-outlier case that
+distinguishes TM optimization from evaluating an RMSD fit. Local development
+smoke tests use clean AlphaFold DB structures under `/Users/nagaet/pdb` and
+experimental structures for alternate locations, insertion codes, and
+multiple models. PyMOL 3.1 `pair_fit` is the external RMSD oracle.
+
+`tools/validate-tmscore-oracle.sh REFERENCE MOBILE` downloads and checksum-
+verifies the official USalign 20260527 source, compiles it in a temporary
+directory, runs fixed-index correspondence with `-TMscore 1`, and compares the
+reference-normalized score to `zalign --fit tm`. The pinned source SHA-256 is
+`5e05ddcd66d7ca7553954b7df94e938fcfbf1a5d94a81edf5b04e80f8d8913f5`.
+The validation inputs must be compatible clean single-chain protein structures
+whose CA residues correspond by index and by zalign's match mode. For 1D3Z
+model 1 fitted onto 1UBQ, both contain 76 CA atoms; zalign reports
+`0.974698778` and USalign prints `0.97470`.
 
 `/Users/nagaet/pdb` is read-only validation input. No source dataset is copied
 or modified by the tool or tests.
@@ -250,7 +309,9 @@ Implemented now:
 - uniform/occupancy/mass weights
 - proper and opt-in improper fitting
 - numerical geometry-rank and rotation-uniqueness diagnostics
-- independently testable alignment, superposition, and RMSD-scoring modules
+- independently testable alignment, superposition, and scoring modules
+- standard reference-normalized protein CA TM-score evaluation and transform
+  optimization
 - text/JSON transform reporting and transformed PDB/mmCIF output
 
 Deliberately deferred:
@@ -258,7 +319,7 @@ Deliberately deferred:
 - metadata-preserving mmCIF transformed output
 - substitution-matrix sequence alignment, automatic chain assignment,
   symmetry/assembly expansion
-- TM-score, GDT, lDDT, and additional structural scores
+- GDT, lDDT, and additional structural scores
 - trajectories, batches, iterative outlier rejection, and custom weights
 
 These are explicit boundaries, not implied behaviors. The core API already
