@@ -1,36 +1,46 @@
-# Project Instructions
+# zalign — protein structure alignment, superposition, and scoring (RMSD, TM-score, GDT, lDDT-Cα) in one Zig CLI/library
 
-## Project scope
+Public, validated reference implementation of the ZBioKit family; maintained, not extended.
 
-- This repository is an independent member of the ZBioKit family.
-- Its scope is **protein structure alignment, superposition, and scoring** in a
-  single CLI and repository. Do not split these responsibilities into separate
-  tools.
-- Keep internal alignment/matching, superposition, and scoring layers
-  independently testable. RMSD is the initial score; add TM-score, GDT, lDDT,
-  and other metrics incrementally from concrete use cases.
-- Keep the command-line tool useful on its own. The unified ZBioKit distribution is out of scope for now.
-- Prefer a small, testable MVP and evolve the interface from concrete use cases rather than building a large framework first.
+## Checks
 
-## Data and validation
+```sh
+zig fmt --check build.zig src
+zig build test
+```
 
-- Local structural-biology test data is available under `/Users/nagaet/pdb`.
-- AlphaFold DB structures under `/Users/nagaet/pdb/afdb` are generally clean and are good fixtures for initial correctness and smoke tests.
-- Also test representative experimental PDB/mmCIF structures when behavior depends on alternate locations, insertion codes, missing atoms, multiple models, assemblies, ligands, or other real-world edge cases.
-- Do not modify source datasets under `/Users/nagaet/pdb`. Keep small redistributable fixtures in this repository when tests require stable inputs.
-- Established third-party tools may be used as comparison oracles and for benchmarking. Use already-installed tools or project-local/declarative environments; do not install packages globally.
+Oracle scripts (each builds `zig-out/bin/zalign` in ReleaseFast if missing, takes
+`REFERENCE MOBILE`; needs network):
 
-## Relationship to sibling projects
+- `tools/validate-tmscore-oracle.sh` — downloads, SHA-256-verifies and compiles
+  official USalign (C++ compiler required). Pass for 1D3Z model 1 onto 1UBQ:
+  zalign 0.974699 vs USalign 0.97470.
+- `tools/validate-gdt-oracle.sh` — same for official `TMscore.cpp`; GDT-TS,
+  GDT-HA and all five cutoff fractions agree at the oracle's printed precision.
+- `tools/validate-lddt-ca-oracle.sh` — OpenStructure 2.11.1 from the locked pixi
+  env in `tools/oracles/openstructure/` (pixi required); conserved/checked
+  counts must match exactly.
 
-- Useful sibling repositories live under `/Users/nagaet/ghq/github.com/N283T`, especially `zsasa`, `zdssp`, `zreduce`, and `ztraj`.
-- Inspect them for Zig project layout, parsing approaches, performance techniques, testing patterns, and optimization ideas where useful.
-- Keep this repository self-contained: do not import sibling projects as implementation libraries merely to share convenience code.
-- A deliberate exception is molecular-dynamics file I/O: reusing or depending on `ztraj` may be considered when it materially avoids duplicating format support. Keep that dependency narrow and explicit.
-- Copying a small, well-understood implementation into this repository is preferable to introducing tight cross-repository coupling, but preserve applicable licenses and attribution.
+A pinned-checksum mismatch is a failure, not something to bypass. Details and
+expected values: README "Validation".
 
-## Engineering priorities
+## Reference & data
 
-- Correctness and clearly documented scientific definitions come before micro-optimization.
-- Make selection rules, units, cutoffs, atom correspondence, and edge-case behavior explicit in the CLI and documentation.
-- Add tests before or alongside optimization. Benchmark against established tools where practical.
-- Favor deterministic, script-friendly output and stable exit behavior.
+- `$HOME/pdb` (AlphaFold DB under `$HOME/pdb/afdb`, plus experimental entries
+  for altlocs, insertion codes, multiple models) is read-only validation input.
+  Never modify it; keep small redistributable fixtures in this repo instead.
+- PyMOL 3.1 `pair_fit` is the external RMSD oracle.
+
+## Invariants
+
+- Alignment/matching, superposition, and scoring stay in this one tool; do not
+  split them into separate tools. Keep the three layers independently testable.
+- Score definitions, cutoffs, normalization and correspondence rules are
+  documented in README "Scientific definitions"; change code and README together.
+
+## Do not
+
+- Import sibling ZBioKit repos as libraries for convenience. The only considered
+  exception is MD file I/O via `ztraj`, kept narrow and explicit. Copy small
+  implementations instead, preserving license and attribution.
+- Install oracle tools globally; use the scripts' temporary/pixi environments.
