@@ -8,7 +8,7 @@ pub fn build(b: *std.Build) void {
     const exe = b.addExecutable(.{ .name = "zalign", .root_module = exe_mod });
     b.installArtifact(exe);
     const run = b.addRunArtifact(exe);
-    if (b.args) |args| run.addArgs(args);
+    run.addPassthruArgs();
     b.step("run", "Run zalign").dependOn(&run.step);
     const tests = b.addTest(.{ .root_module = lib });
     const exe_tests = b.addTest(.{ .root_module = exe.root_module });
