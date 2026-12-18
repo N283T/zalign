@@ -12,7 +12,7 @@ PDB or coordinate-only mmCIF. Plain and gzip-compressed inputs are accepted.
 
 ## Build
 
-Zig 0.16.0 or newer is required. There are no runtime or package dependencies.
+Zig 0.17.1 or newer is required. There are no runtime or package dependencies.
 
 ```sh
 zig build test
